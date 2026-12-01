@@ -35,9 +35,10 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 
 ## Front camera (28 Nov – 1 Dec, Stage 103, experimental)
 - The front **GC16B3C** sensor streams through SENINF and CAMSV into a reserved, guarded 8 MiB carveout, through a V4L2 capture node and a private libcamera Simple pipeline with the software ISP. The camera DMA uses a lease from the display IOMMU bank owner, with guard pages, drain checks and a "keep it pinned if unsure" teardown.
-- A small GTK4 app (CMF Camera) previews at about 4 fps and takes 2300×1296 photos. A socket-activated root broker loads the camera modules per session, checks the boot image and the phone's state, and releases the camera when the screen locks or the phone suspends.
+- A small GTK4 app (CMF Camera) previews at about 5 fps and takes 2300×1296 photos. A socket-activated root broker loads the camera modules per session, checks the boot image and the phone's state, and releases the camera when the screen locks or the phone suspends.
 - Getting it to start after a cold boot found three steps the test harness had been doing quietly: loading the regulator and clock supplier modules, using the power controller's real sysfs name, and opening the clock's debugfs counters before the capture driver reads them.
-- The kernel patches are still trial-stage and **not published yet**. The preview is slow because each frame is a separate single shot; a two-buffer handoff (FBC) is next.
+- **The frame rate was CPU-clock bound.** Preview dropped from 4 to 3 fps between runs with no software change. Swapping the library and the app back changed nothing; holding the CPUs at full speed doubled it. The per-frame kernel cleanup runs on the big cores and the software ISP mostly on the little cores, and `schedutil` kept both near 1 GHz. The camera service now sets a minimum CPU frequency only while the camera is open (cpufreq applies a `scaling_min_freq` write asynchronously, so the restore always writes and waits for the readback). Result: a steady 5 fps.
+- The kernel patches are still trial-stage and **not published yet**. Each frame is still a separate single shot; a two-buffer handoff (FBC) is next.
 - Fixed on the way: a boot-time race where the modem service checked `/dev/disk/by-partlabel/nvdata` about 200 ms before udev created it. The service now waits for its partition links (`cmf-modem.service.d/wait-partlabels.conf`).
 
 ## Lessons
@@ -48,3 +49,4 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 5. **Test failure paths** (crashes, corrupted journals) in QEMU with fixture disks before they happen on the phone.
 6. Credit and reuse the work of people porting the same SoC: Serlk's Titan 2 port saved weeks on the modem and audio.
 7. **Test harnesses hide setup.** Before calling something standalone, run it after a cold boot with the harness gone, and make every check name the first thing that failed.
+8. **Log CPU frequency with every performance number.** A "regression" can be the governor, not the code; check it before bisecting software.
