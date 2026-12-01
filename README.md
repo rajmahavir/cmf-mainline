@@ -2,7 +2,7 @@
 
 A working **mainline Linux 7.2** port for the **Nothing CMF Phone 1** (MediaTek Dimensity 7300 / MT6878, codename `tetris`). It runs **Ubuntu 26.04 with the Phosh mobile shell** as a daily-usable phone: GPU-accelerated display and touch, Wi-Fi, Bluetooth, **5G data and voice calls**, audio and battery. It boots from the phone's internal storage alongside Android, with a microSD card as the rescue system.
 
-The stock bootloader (LK) is **not modified**. You unlock it, flash one partition (`boot_a`), and can go back to Android at any time.
+The stock bootloader (LK) is **not modified**. You unlock it, flash one partition (`boot_a`), and can go back to Android at any time. Optionally, the same `boot_a` can **dual boot**: a 3-second menu at power-on picks Linux (the default) or Android ([guide step 3](docs/guide/03-boot-image.md#optional-dual-boot-with-android)).
 
 > **Status: works for developers and tinkerers.** It has been used day to day on one device. Read [docs/status.md](docs/status.md) for exactly what works, and make the backups in [the guide](docs/guide/README.md) before you flash anything.
 
@@ -18,21 +18,26 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 | Audio | Speaker, microphones, call audio |
 | Power | Battery fuel gauge and charging status; suspend (s2idle) is under test |
 | Storage | UFS; Linux root in a reserved file inside Android's `/data`, plus microSD |
+| Dual boot | optional Linux/Android boot menu from the same `boot_a` (Volume Down switches, Linux after 3 s) |
+| Sensors, clock | accelerometer (auto-rotation) and ambient light (auto-brightness); MT6685 RTC keeps time offline |
+| Camera | front camera, experimental: about 4 fps preview and photos; patches not published yet |
 | Debug | USB serial root console (`ttyGS0`) from the very first boot |
 
-Also working: the MT6685 RTC, the accelerometer and ambient-light sensor, and (experimentally, patches not published yet) the front camera. Missing: rear cameras, proximity, fingerprint, NFC, GPS. See [docs/status.md](docs/status.md).
+Missing: rear cameras, proximity, fingerprint, NFC, GPS. See [docs/status.md](docs/status.md).
 
 ## How it fits together
 
 ```
- LK (stock, unlocked) ──loads boot_a──▶ shim ──▶ Linux 7.2 Image (+ built-in initramfs)
-                                                   │  /init: USB serial shell, crash guard
-                                                   ├─▶ internal root  (dm-linear over a pinned
-                                                   │                   file in Android /data)
-                                                   └─▶ microSD root   (rescue / first boot)
-                                                         │
-                                                         ▼
-                                         systemd ─▶ Ubuntu 26.04 + Phosh + CMF units
+ LK (stock, unlocked) ──loads boot_a──▶ shim ─┬─▶ Linux 7.2 Image (+ built-in initramfs)
+                                              │     │  /init: USB serial shell, crash guard
+                                              │     ├─▶ internal root  (dm-linear over a pinned
+                                              │     │                   file in Android /data)
+                                              │     └─▶ microSD root   (rescue / first boot)
+                                              │           │
+                                              │           ▼
+                                              │   systemd ─▶ Ubuntu 26.04 + Phosh + CMF units
+                                              │
+                                              └─▶ Android kernel (optional dual boot: 3-second menu)
 ```
 
 [docs/architecture.md](docs/architecture.md) explains each stage.
