@@ -1,6 +1,6 @@
 # Hardware status
 
-State on our reference phone (Stage 95c, 27 November 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. "Works" means it was used, not just probed.
+State on our reference phone (1 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, which runs on a Stage 103 development image. "Works" means it was used, not just probed.
 
 | Component | Status | Notes |
 |---|---|---|
@@ -24,7 +24,7 @@ State on our reference phone (Stage 95c, 27 November 2026): Ubuntu 26.04 + Phosh
 | TEE (Kinibi) | ✅ optional | driver loads and talks to the TEE; nothing in the default system uses it yet |
 | Hardware watchdog | ✅ works | fed by systemd (20 s) |
 | RTC | ✅ works | MT6685 exposes `/dev/rtc0`, sets the system clock at boot and accepts time updates. Offline boot, time set/readback and the Android round trip verified on Stage 97. |
-| Camera | ❌ missing | |
+| Camera | 🚧 experimental | Front GC16B3C: live preview at about 4 fps and 2300×1296 photos in a small app, working after a cold boot (Stage 103). Rear cameras not started. The kernel patches are still trial-stage and not published yet; faster capture is in progress. |
 | Accelerometer and ambient light | ✅ works | The MT6878 SCP driver exposes the ICM4N607 accelerometer and LTR569 light sensor at boot. Verified automatic dimming and brightening on Stage 99. The owner confirmed portrait and both landscape orientations with the corrected mount matrix, carried in the Stage 99b device tree. |
 | Fingerprint | ❌ missing | |
 | NFC | ❌ missing | |

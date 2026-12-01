@@ -20,7 +20,7 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 | Storage | UFS; Linux root in a reserved file inside Android's `/data`, plus microSD |
 | Debug | USB serial root console (`ttyGS0`) from the very first boot |
 
-Missing: camera, sensors (accelerometer, proximity, light), fingerprint, NFC, RTC, GPS. See [docs/status.md](docs/status.md).
+Also working: the MT6685 RTC, the accelerometer and ambient-light sensor, and (experimentally, patches not published yet) the front camera. Missing: rear cameras, proximity, fingerprint, NFC, GPS. See [docs/status.md](docs/status.md).
 
 ## How it fits together
 

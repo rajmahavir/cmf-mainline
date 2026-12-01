@@ -27,6 +27,19 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 - Two unclean resets left the internal root in emergency mode. The cause of the damage: the crash guard's `ro,noload` probe mount **carried `noload` into the live root, so it ran without its ext4 journal**. **Stage 95c (init v12)** remounts with the journal and re-checks the crash marker on the replayed view. QEMU tests showed v11 would even miss a marker that existed only in the journal.
 - Emergency mode now keeps a serial root shell; logs stream off-device because RAM pstore doesn't survive resets.
 
+## Clock, sensors, dual boot and display polish (27–28 Nov, Stages 97–101)
+- MT6685 **RTC** (patches 0015–0016) and the SCP-hosted **accelerometer and light sensor** (0017–0018), so the clock survives offline boots and auto-rotation and auto-brightness work.
+- Optional **dual boot**: the shim shows a 3-second Linux/Android menu when an Android kernel is embedded.
+- Faster boot: the lock screen at about 8 s and SSH at about 9 s, no longer waiting for Wi-Fi calibration or a full NTP sync.
+- Brightness changes are queued between video frames instead of stopping scanout (0019).
+
+## Front camera (28 Nov – 1 Dec, Stage 103, experimental)
+- The front **GC16B3C** sensor streams through SENINF and CAMSV into a reserved, guarded 8 MiB carveout, through a V4L2 capture node and a private libcamera Simple pipeline with the software ISP. The camera DMA uses a lease from the display IOMMU bank owner, with guard pages, drain checks and a "keep it pinned if unsure" teardown.
+- A small GTK4 app (CMF Camera) previews at about 4 fps and takes 2300×1296 photos. A socket-activated root broker loads the camera modules per session, checks the boot image and the phone's state, and releases the camera when the screen locks or the phone suspends.
+- Getting it to start after a cold boot found three steps the test harness had been doing quietly: loading the regulator and clock supplier modules, using the power controller's real sysfs name, and opening the clock's debugfs counters before the capture driver reads them.
+- The kernel patches are still trial-stage and **not published yet**. The preview is slow because each frame is a separate single shot; a two-buffer handoff (FBC) is next.
+- Fixed on the way: a boot-time race where the modem service checked `/dev/disk/by-partlabel/nvdata` about 200 ms before udev created it. The service now waits for its partition links (`cmf-modem.service.d/wait-partlabels.conf`).
+
 ## Lessons
 1. Get a **serial console** working before anything else, and keep it working in every failure mode.
 2. **Flash one partition**, keep the rollback image and check hashes every time.
@@ -34,3 +47,4 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 4. **Mount options survive remounts**: `noload`/`norecovery` from a probe mount silently disabled the journal.
 5. **Test failure paths** (crashes, corrupted journals) in QEMU with fixture disks before they happen on the phone.
 6. Credit and reuse the work of people porting the same SoC: Serlk's Titan 2 port saved weeks on the modem and audio.
+7. **Test harnesses hide setup.** Before calling something standalone, run it after a cold boot with the harness gone, and make every check name the first thing that failed.
