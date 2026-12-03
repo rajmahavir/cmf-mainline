@@ -33,12 +33,17 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 - Faster boot: the lock screen at about 8 s and SSH at about 9 s, no longer waiting for Wi-Fi calibration or a full NTP sync.
 - Brightness changes are queued between video frames instead of stopping scanout (0019).
 
-## Front camera (28 Nov – 1 Dec, Stage 103, experimental)
+## Front camera (28 Nov – 3 Dec, Stage 103, experimental)
 - The front **GC16B3C** sensor streams through SENINF and CAMSV into a reserved, guarded 8 MiB carveout, through a V4L2 capture node and a private libcamera Simple pipeline with the software ISP. The camera DMA uses a lease from the display IOMMU bank owner, with guard pages, drain checks and a "keep it pinned if unsure" teardown.
 - A small GTK4 app (CMF Camera) previews at about 5 fps and takes 2300×1296 photos. A socket-activated root broker loads the camera modules per session, checks the boot image and the phone's state, and releases the camera when the screen locks or the phone suspends.
 - Getting it to start after a cold boot found three steps the test harness had been doing quietly: loading the regulator and clock supplier modules, using the power controller's real sysfs name, and opening the clock's debugfs counters before the capture driver reads them.
 - **The frame rate was CPU-clock bound.** Preview dropped from 4 to 3 fps between runs with no software change. Swapping the library and the app back changed nothing; holding the CPUs at full speed doubled it. The per-frame kernel cleanup runs on the big cores and the software ISP mostly on the little cores, and `schedutil` kept both near 1 GHz. The camera service now sets a minimum CPU frequency only while the camera is open (cpufreq applies a `scaling_min_freq` write asynchronously, so the restore always writes and waits for the readback). Result: a steady 5 fps.
-- The kernel patches are still trial-stage and **not published yet**. Each frame is still a separate single shot; a two-buffer handoff (FBC) is next.
+- **Two capture buffers: 5 → 13 fps.** The capture driver now hands the sensor two buffers in turn instead of re-arming a single shot per frame. Kernel capture went from 5 to about 13 frames per second, and a 10-minute preview held 13.2 fps with the GPU going from 34 to 46 °C without cooling. The first build failed to probe because vb2 rejects a queue whose `max_num_buffers` is below its own minimum; the fix was in the module only.
+- On the way, a compositor stall after a display modeset looked like a regression in the new kernel image. Running the same test on the old image reproduced it three times out of three, so the new image was cleared: Phoc stops submitting frames after a modeset, and a fresh client recovers.
+- **Upright photos and a mirrored preview.** The app rotates the stream 90° (a one-line config), saves upright, unmirrored 1296×2300 photos and, by the owner's choice, mirrors the preview like a selfie camera.
+- **Camera CPU from 227% to 74%.** The camera launcher's `LD_LIBRARY_PATH` pointed at the private libcamera and hid the private Mesa that Phosh uses, so GTK fell back to software rendering (llvmpipe) for the preview. Putting the private Mesa first moved drawing to the GPU (Panfrost GL), and a GTK transform replaced the `videoflip` element.
+- **Colour.** The green cast in early photos turned out to be white balance that hadn't settled: grey-world AWB updates on every 4th frame and moves 20% of the way each time, so it needs about 4 s. Photos of white paper under a warm lamp come out neutral after that (R/G and B/G within 1–2%). A faster start is being tested; there is no colour matrix yet, so saturated colours aren't calibrated.
+- The kernel patches are still trial-stage and **not published yet**.
 - Fixed on the way: a boot-time race where the modem service checked `/dev/disk/by-partlabel/nvdata` about 200 ms before udev created it. The service now waits for its partition links (`cmf-modem.service.d/wait-partlabels.conf`).
 
 ## Lessons
@@ -50,3 +55,5 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 6. Credit and reuse the work of people porting the same SoC: Serlk's Titan 2 port saved weeks on the modem and audio.
 7. **Test harnesses hide setup.** Before calling something standalone, run it after a cold boot with the harness gone, and make every check name the first thing that failed.
 8. **Log CPU frequency with every performance number.** A "regression" can be the governor, not the code; check it before bisecting software.
+9. **Run the control before blaming the change.** Repeat a failing test on the known-good image first; the "new" bug may have been there all along.
+10. **A custom `LD_LIBRARY_PATH` can quietly drop GPU rendering.** If an app ships private libraries, check which EGL/Mesa it really loads.
