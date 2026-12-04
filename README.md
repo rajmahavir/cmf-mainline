@@ -20,7 +20,7 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 | Storage | UFS; Linux root in a reserved file inside Android's `/data`, plus microSD |
 | Dual boot | optional Linux/Android boot menu from the same `boot_a` (Volume Down switches, Linux after 3 s) |
 | Sensors, clock | accelerometer (auto-rotation) and ambient light (auto-brightness); MT6685 RTC keeps time offline |
-| Camera | front camera, experimental: about 13 fps preview and upright 1296×2300 photos; patches not published yet |
+| Camera | front camera, experimental: about 13 fps preview and upright 1296×2300 photos; hardware ISP bring-up started; patches not published yet |
 | Debug | USB serial root console (`ttyGS0`) from the very first boot |
 
 Missing: rear cameras, proximity, fingerprint, NFC, GPS. See [docs/status.md](docs/status.md).

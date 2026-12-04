@@ -46,6 +46,17 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 - The kernel patches are still trial-stage and **not published yet**.
 - Fixed on the way: a boot-time race where the modem service checked `/dev/disk/by-partlabel/nvdata` about 200 ms before udev created it. The service now waits for its partition links (`cmf-modem.service.d/wait-partlabels.conf`).
 
+## Hardware ISP, first steps (3–4 Dec, Stage 104, experimental)
+- Goal: use the MT6878's own ISP (ISP7sp) instead of the CPU for camera processing. On Android its per-frame register program is written by closed firmware on a coprocessor, so the programming is being worked out from the GPL headers, golden captures and careful probes on the phone.
+- A new boot image adds the ISP's RAW A power domain and clocks (inert at boot) and a second IOMMU lease that lets only RAW A's raw output port write, and only into the guarded camera carveout. Both leases exclude each other.
+- **Stock Android never uses RAW A's raw output (IMGO).** Command-queue captures from the stock camera showed only YUV outputs in preview, video and even RAW photos in Pro and Expert mode (32 captures). So the raw-output program can't be copied; it has to be measured.
+- A signed probe module drives RAW A directly from Linux with IMGO held off, behind a translation check, sentinel-filled guard memory and a "keep it pinned if unsure" teardown. Over about twenty careful runs it established:
+  - the CPU can latch RAW A's double-buffered settings without the command queue;
+  - **the route bug:** the probe set CAMSV's input selector in a shared SENINF register (`0x1a00e014[4:0]`) but never RAW A's (`[20:16]`), whose reset value pointed at the wrong input. With that fixed, full 2304×1296 frames reach RAW A;
+  - **RAW A's timing generator counts line width in bus cycles, not pixels:** at 8 pixels per cycle a 2304-pixel line is 288 units, so a grab window written in pixels never closes a line. It counts 1297 input lines (one more than the 1296 RAW10 lines the receiver checker sees);
+  - the vendor stop sequence (frames off, double-buffer toggle, wait for idle, then input off) gives a clean, releasable teardown.
+- Next: the first raw frame through IMGO into the guarded buffer, compared with a CAMSV frame of the same scene. Processing blocks (demosaic, white balance, colour) come after that.
+
 ## Lessons
 1. Get a **serial console** working before anything else, and keep it working in every failure mode.
 2. **Flash one partition**, keep the rollback image and check hashes every time.
@@ -57,3 +68,6 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 8. **Log CPU frequency with every performance number.** A "regression" can be the governor, not the code; check it before bisecting software.
 9. **Run the control before blaming the change.** Repeat a failing test on the known-good image first; the "new" bug may have been there all along.
 10. **A custom `LD_LIBRARY_PATH` can quietly drop GPU rendering.** If an app ships private libraries, check which EGL/Mesa it really loads.
+11. **Check every field of a shared register.** Copying a working path's register write can silently configure the wrong instance; read the field layout for the unit you're driving.
+12. **Let the hardware's own counters settle unknown units.** When the source doesn't say whether a window is in pixels or bus cycles, a frame-size counter on the device answers it.
+13. **Boot-success markers shouldn't depend on the network.** A service that waits for the network inside `multi-user.target` turns a network failure into a failed boot and a rescue fallback.
