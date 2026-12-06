@@ -57,6 +57,14 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
   - the vendor stop sequence (frames off, double-buffer toggle, wait for idle, then input off) gives a clean, releasable teardown.
 - Next: the first raw frame through IMGO into the guarded buffer, compared with a CAMSV frame of the same scene. Processing blocks (demosaic, white balance, colour) come after that.
 
+## Continuous streaming, 30 fps preview (5–6 Dec, Stage 103, experimental)
+- The preview used to restart capture for every frame, which capped it at about 13 fps. A new streaming mode keeps the camera receiver (CAMSV) running and alternates between two guarded buffers: the next buffer is armed right after each start-of-frame, each finished frame is identified by its frame header, then copied out with the CPU cache handled for this core's 64-byte lines.
+- The first handset run streamed 104 verified frames at about 20 fps, then the driver stopped the stream and held the buffers without logging why.
+- **Cause:** the receiver's start, done and error status bits clear when they are read. The driver read the status and then the two buffer registers one after another, so a frame boundary landing in between gave an inconsistent snapshot (a buffer that had advanced with no start-of-frame seen). The safety check read that as a fault.
+- **Fix:** the driver reads the status again at the end of each snapshot and keeps any late bits, re-checks a suspicious snapshot up to three times before treating it as a fault, backs off instead of failing when it arms a buffer late, and logs which check fired whenever it does stop. Frames are now assigned to app buffers when they finish rather than when they are armed, which removed the remaining drops.
+- Result: 30.3 fps from the sensor and in the app, no dropped frames over a 10-minute preview (18,312 frames; about 300 torn snapshots were re-checked and recovered), clean release every time, and the display test unchanged (119 Hz, no underruns).
+- Next: lower the app's CPU use at 30 fps, then return to the hardware ISP.
+
 ## Lessons
 1. Get a **serial console** working before anything else, and keep it working in every failure mode.
 2. **Flash one partition**, keep the rollback image and check hashes every time.
@@ -71,3 +79,5 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 11. **Check every field of a shared register.** Copying a working path's register write can silently configure the wrong instance; read the field layout for the unit you're driving.
 12. **Let the hardware's own counters settle unknown units.** When the source doesn't say whether a window is in pixels or bus cycles, a frame-size counter on the device answers it.
 13. **Boot-success markers shouldn't depend on the network.** A service that waits for the network inside `multi-user.target` turns a network failure into a failed boot and a rescue fallback.
+14. **Status bits that clear on read need a consistent snapshot.** Read them once more at the end and merge, and re-check before calling a mismatch a fault; a frame boundary between two reads is not a hardware error.
+15. **Every safety stop should say which check fired.** A silent stop costs a whole debug cycle; a site number in the log costs nothing.

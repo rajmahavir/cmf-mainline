@@ -1,6 +1,6 @@
 # Hardware status
 
-State on our reference phone (4 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, which runs on a Stage 103 development image. "Works" means it was used, not just probed.
+State on our reference phone (6 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, which runs on a Stage 103 development image. "Works" means it was used, not just probed.
 
 | Component | Status | Notes |
 |---|---|---|
@@ -24,7 +24,7 @@ State on our reference phone (4 December 2026): Ubuntu 26.04 + Phosh 0.54, boote
 | TEE (Kinibi) | ✅ optional | driver loads and talks to the TEE; nothing in the default system uses it yet |
 | Hardware watchdog | ✅ works | fed by systemd (20 s) |
 | RTC | ✅ works | MT6685 exposes `/dev/rtc0`, sets the system clock at boot and accepts time updates. Offline boot, time set/readback and the Android round trip verified on Stage 97. |
-| Camera | 🚧 experimental | Front GC16B3C: live preview at about 13 fps and upright 1296×2300 photos in a small app, working after a cold boot (Stage 103). A 10-minute preview held 13 fps with the GPU at 46 °C, no cooling. White balance is neutral once settled, but takes about 4 s after opening (a faster start is in progress); no colour matrix yet. Rear cameras not started. **Hardware ISP bring-up has started** (Stage 104): the sensor now reaches the ISP's Pass 1 RAW A block and its timing generator counts full frames; the first raw frame through RAW A's output is in progress. The kernel patches are still trial-stage and not published yet. |
+| Camera | 🚧 experimental | Front GC16B3C: live preview at 30 fps (the sensor's full rate) and upright 1296×2300 photos in a small app, working after a cold boot (Stage 103). A continuous two-buffer streaming driver feeds the preview; a 10-minute preview held 30.3 fps with no dropped frames, the GPU at 45 °C and no cooling, with the app using a little over one CPU core. White balance is neutral once settled, but takes about 4 s after opening (a faster start is in progress); no colour matrix yet. Rear cameras not started. **Hardware ISP bring-up has started** (Stage 104): the sensor now reaches the ISP's Pass 1 RAW A block and its timing generator counts full frames; the first raw frame through RAW A's output is in progress. The kernel patches are still trial-stage and not published yet. |
 | Accelerometer and ambient light | ✅ works | The MT6878 SCP driver exposes the ICM4N607 accelerometer and LTR569 light sensor at boot. Verified automatic dimming and brightening on Stage 99. The owner confirmed portrait and both landscape orientations with the corrected mount matrix, carried in the Stage 99b device tree. |
 | Fingerprint | ❌ missing | |
 | NFC | ❌ missing | |
