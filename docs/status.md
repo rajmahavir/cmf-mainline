@@ -1,6 +1,6 @@
 # Hardware status
 
-State on our reference phone (6 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, which runs on a Stage 103 development image. "Works" means it was used, not just probed.
+State on our reference phone (11 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, which runs on a Stage 104 development image (104g). "Works" means it was used, not just probed.
 
 | Component | Status | Notes |
 |---|---|---|
@@ -24,7 +24,7 @@ State on our reference phone (6 December 2026): Ubuntu 26.04 + Phosh 0.54, boote
 | TEE (Kinibi) | ✅ optional | driver loads and talks to the TEE; nothing in the default system uses it yet |
 | Hardware watchdog | ✅ works | fed by systemd (20 s) |
 | RTC | ✅ works | MT6685 exposes `/dev/rtc0`, sets the system clock at boot and accepts time updates. Offline boot, time set/readback and the Android round trip verified on Stage 97. |
-| Camera | 🚧 experimental | Front GC16B3C: live preview at 30 fps (the sensor's full rate) and upright 1296×2300 photos in a small app, working after a cold boot (Stage 103). A continuous two-buffer streaming driver feeds the preview; a 10-minute preview held 30.3 fps with no dropped frames, the GPU at 45 °C and no cooling, with the app using a little over one CPU core. White balance is neutral once settled, but takes about 4 s after opening (a faster start is in progress); no colour matrix yet. Rear cameras not started. **Hardware ISP bring-up has started** (Stage 104): the sensor now reaches the ISP's Pass 1 RAW A block and its timing generator counts full frames; the first raw frame through RAW A's output is in progress. The kernel patches are still trial-stage and not published yet. |
+| Camera | 🚧 experimental | Front GC16B3C, two paths. **Raw path:** the camera receiver streams at 30 fps into a small app that does the image processing in software (libcamera's soft ISP), with auto-exposure, anti-banding, auto white balance and a colour matrix calibrated against Android photos; a 10-minute preview held 30.3 fps with no dropped frames. **Hardware ISP path (new):** the MT6878 ISP turns the sensor's raw frames into 1440×1082 NV21 at 30 fps, exposed as a V4L2 capture device with mmap, live exposure and gain controls and a simple auto-exposure loop; GStreamer captures it with no dropped frames. A camera broker grants one owner at a time and refuses access while the screen is locked. A small PipeWire bridge publishes the ISP camera to apps and takes the camera only while an app is streaming; GNOME Snapshot shows a live preview through the camera portal. Only one ISP mode so far (no full 16 MP stills); photo and video capture in Snapshot not tested yet; ISP white balance not adaptive yet. Rear cameras not started. The kernel patches are still trial-stage and not published yet. |
 | Accelerometer and ambient light | ✅ works | The MT6878 SCP driver exposes the ICM4N607 accelerometer and LTR569 light sensor at boot. Verified automatic dimming and brightening on Stage 99. The owner confirmed portrait and both landscape orientations with the corrected mount matrix, carried in the Stage 99b device tree. |
 | Fingerprint | ❌ missing | |
 | NFC | ❌ missing | |

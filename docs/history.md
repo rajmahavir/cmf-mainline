@@ -65,6 +65,18 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 - Result: 30.3 fps from the sensor and in the app, no dropped frames over a 10-minute preview (18,312 frames; about 300 torn snapshots were re-checked and recovered), clean release every time, and the display test unchanged (119 Hz, no underruns).
 - Next: lower the app's CPU use at 30 fps, then return to the hardware ISP.
 
+## Hardware ISP to applications (7–11 Dec, Stage 104, experimental)
+- **Raw-path colour (7 Dec):** a colour matrix derived from Android DNG photos, a higher auto-exposure target, 30 ms anti-banding and a little extra contrast and saturation. Wall white balance now matches Android closely.
+- **RAW A whole frames:** after the route fix, RAW A wrote complete raw frames to memory. The ISP's YUV outputs still produced **zero rows for dozens of attempts**, even though every ISP setting we compared matched stock.
+- **The cause was a clock, not the ISP:** the camera-vcore SMI block (the memory-bus hub between the camera and DRAM) has an APB clock gate that stock Android keeps on and Linux left off. With that one bit voted on, the YUV writers completed a whole NV21 frame, and the first 1440×1082 frame was exported on 10 Dec.
+- **Streaming:** per-frame buffer credits kept one frame ahead, interrupt-driven completion, a write-back copy with explicit cache maintenance, and a periodic sensor kick. 300 frames in 10 s with no drops.
+- **V4L2:** first a `read()` device, then videobuf2 with mmap, restart within one module load and standard frame-interval reporting. `v4l2-compliance` passes. GStreamer captures it at 30.3 fps.
+- **Controls:** live exposure and analogue gain, then a luma-driven auto-exposure loop that follows shading and uncovering the lens within about 4 s.
+- **Ownership (kernel 104f):** the camera broker hands its exclusive camera lease to one load of the ISP module, tied to a generation number so a stale load can't reuse it. Competing requests get "busy", and nothing is touched while the screen is locked.
+- **Applications:** a small PipeWire bridge publishes one camera node and asks the broker for the camera only while an app is streaming, returning it 2 s after the last app stops. GStreamer `pipewiresrc` gets 300/300 distinct frames at 30.3 fps, and GNOME Snapshot shows a live, auto-exposed preview through the camera portal.
+- **Proper clock (kernel 104g):** the camera-vcore clock gate moved from the test module into the camera clock driver and the device tree. The kernel Image is unchanged; only the device tree and the modules changed. The first boot showed that a clock provider attached to a power domain keeps that domain on unless it enables runtime PM. A module-only fix resolved it, and the CAMSV, PipeWire and Snapshot tests all passed again.
+- Next: photo and video capture in Snapshot, adaptive white balance on the ISP path, zero-copy (dmabuf) buffers in the bridge, and full-resolution stills.
+
 ## Lessons
 1. Get a **serial console** working before anything else, and keep it working in every failure mode.
 2. **Flash one partition**, keep the rollback image and check hashes every time.
@@ -81,3 +93,6 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 13. **Boot-success markers shouldn't depend on the network.** A service that waits for the network inside `multi-user.target` turns a network failure into a failed boot and a rescue fallback.
 14. **Status bits that clear on read need a consistent snapshot.** Read them once more at the end and merge, and re-check before calling a mismatch a fault; a frame boundary between two reads is not a hardware error.
 15. **Every safety stop should say which check fired.** A silent stop costs a whole debug cycle; a site number in the log costs nothing.
+16. **When writes vanish on the way to memory, check every clock on the path, not just the block's settings.** One missing bus-hub clock looked like an ISP configuration problem for dozens of attempts.
+17. **A power domain attached to a device stays on after probe unless the driver enables runtime PM.** Release the probe-time reference explicitly, and check the domain is off before the next user arrives.
+18. **A device node disappearing doesn't mean its owner has finished.** Retry a short "busy" when reopening right after a release.
