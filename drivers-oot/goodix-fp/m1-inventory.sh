@@ -58,7 +58,7 @@ find "$V" "$WORK/system_a" -xdev \( -iname '*fingerprint*' -o -iname '*goodix*' 
 	-o -iname 'libgf*' -o -iname '*gf_*' \) -type f 2>/dev/null | sort |
 while read -r f; do
 	printf '%s  %s bytes  sha256 %s\n' "${f#$WORK/}" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -c1-16)"
-	n=$(needed "$f"); [[ -n $n ]] && echo "    needs: $n"
+	n=$(needed "$f" || true); [[ -n $n ]] && echo "    needs: $n"
 done
 
 echo
@@ -81,11 +81,11 @@ find "$V" -xdev \( -iname '*fingerprint*' -o -iname 'libgf*' -o -iname '*goodix*
 	\( -name '*.so' -o -path '*/bin/*' \) 2>/dev/null | while read -r f; do
 	echo "### ${f#$WORK/}"
 	s=$(strings -n 6 "$f")
-	echo "devices:";    grep -o -E '/dev/[A-Za-z0-9_./-]+' <<<"$s" | sort -u | sed 's/^/  /'
-	echo "data paths:"; grep -o -E '/(data|mnt|persist)/[A-Za-z0-9_./-]+' <<<"$s" | sort -u | sed 's/^/  /'
-	echo "properties:"; grep -o -E '\b(ro|persist|vendor|sys)\.[A-Za-z0-9_.]+' <<<"$s" | grep -i -E 'fp|finger|goodix|gf|biometric|tee|mobicore' | sort -u | sed 's/^/  /'
-	echo "TA UUIDs:";   grep -o -E '\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b' <<<"$s" | sort -u | sed 's/^/  /'
-	echo "services:";   grep -o -E '(android|vendor)\.hardware\.[A-Za-z0-9_.]+' <<<"$s" | sort -u | sed 's/^/  /'
+	echo "devices:";    grep -o -E '/dev/[A-Za-z0-9_./-]+' <<<"$s" | sort -u | sed 's/^/  /' || true
+	echo "data paths:"; grep -o -E '/(data|mnt|persist)/[A-Za-z0-9_./-]+' <<<"$s" | sort -u | sed 's/^/  /' || true
+	echo "properties:"; grep -o -E '\b(ro|persist|vendor|sys)\.[A-Za-z0-9_.]+' <<<"$s" | grep -i -E 'fp|finger|goodix|gf|biometric|tee|mobicore' | sort -u | sed 's/^/  /' || true
+	echo "TA UUIDs:";   grep -o -E '\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b' <<<"$s" | sort -u | sed 's/^/  /' || true
+	echo "services:";   grep -o -E '(android|vendor)\.hardware\.[A-Za-z0-9_.]+' <<<"$s" | sort -u | sed 's/^/  /' || true
 done
 
 echo
