@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CMF mainline <cmf-mainline@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:19:03 +0000
+Subject: [PATCH] drm/panel: s6e8fc3x02: add a fingerprint HBM attribute
+
+The CMF Phone 1's under-display Goodix fingerprint sensor needs the panel
+in its high-brightness range while a finger is on the sensor. Add a
+"hbm" sysfs attribute: 1 sends the stock fingerprint HBM pack (53 E0,
+51 05 F4), 0 restores the normal backlight write. The state is applied
+through backlight_update_status() under the panel lock.
+---
+--- a/drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c
++++ b/drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c
+@@ -30,6 +30,7 @@
+ 	struct mutex lock;
+ 	bool prepared;
+ 	bool backlight_unblank;
++	bool hbm; /* fingerprint high-brightness mode (stock hbm_code_cmd_tb) */
+ };
+ 
+ static const struct drm_dsc_config s6e8fc3x02_dsc = {
+@@ -298,8 +299,14 @@
+ 	/* The panel bridge also calls this for its backlight power changes. */
+ 	if (unblank && ctx->backlight_unblank)
+ 		ctx->dsi->mode_flags |= MIPI_DSI_MODE_VIDEO_CMD;
+-	s6e8fc3x02_write_seq(&dsi_ctx, 0x53, 0x20);
+-	s6e8fc3x02_write(&dsi_ctx, brightness, sizeof(brightness));
++	if (ctx->hbm) {
++		/* Stock fingerprint HBM pack: HBM control, fixed HBM level 0x5f4. */
++		s6e8fc3x02_write_seq(&dsi_ctx, 0x53, 0xe0);
++		s6e8fc3x02_write_seq(&dsi_ctx, 0x51, 0x05, 0xf4);
++	} else {
++		s6e8fc3x02_write_seq(&dsi_ctx, 0x53, 0x20);
++		s6e8fc3x02_write(&dsi_ctx, brightness, sizeof(brightness));
++	}
+ 	s6e8fc3x02_write_seq(&dsi_ctx, 0xf7, 0x0b);
+ 	ctx->dsi->mode_flags = flags;
+ 	ctx->backlight_unblank = unblank && !dsi_ctx.accum_err;
+@@ -308,6 +315,37 @@
+ 	return dsi_ctx.accum_err;
+ }
+ 
++static ssize_t hbm_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct s6e8fc3x02 *ctx = mipi_dsi_get_drvdata(to_mipi_dsi_device(dev));
++
++	return sysfs_emit(buf, "%d\n", ctx->hbm);
++}
++
++/* Fingerprint illumination: 1 enters the panel's HBM range, 0 restores the backlight level. */
++static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
++			 const char *buf, size_t count)
++{
++	struct s6e8fc3x02 *ctx = mipi_dsi_get_drvdata(to_mipi_dsi_device(dev));
++	bool on;
++	int ret = kstrtobool(buf, &on);
++
++	if (ret)
++		return ret;
++	mutex_lock(&ctx->lock);
++	ctx->hbm = on;
++	mutex_unlock(&ctx->lock);
++	ret = backlight_update_status(ctx->panel.backlight);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(hbm);
++
++static struct attribute *s6e8fc3x02_attrs[] = {
++	&dev_attr_hbm.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(s6e8fc3x02);
++
+ static const struct backlight_ops s6e8fc3x02_bl_ops = {
+ 	.options = BL_CORE_SUSPENDRESUME,
+ 	.update_status = s6e8fc3x02_bl_update_status,
+@@ -399,6 +437,7 @@
+ 	.driver = {
+ 		.name = "panel-samsung-s6e8fc3x02",
+ 		.of_match_table = s6e8fc3x02_of_match,
++		.dev_groups = s6e8fc3x02_groups,
+ 	},
+ };
+ module_mipi_dsi_driver(s6e8fc3x02_driver);
+-- 
+2.47.0
+

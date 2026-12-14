@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CMF mainline <cmf-mainline@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 07:19:03 +0000
+Subject: [PATCH] Input: edt-ft5x06: report FT3519 fingerprint-area touches
+
+The FT3519 on the CMF Phone 1 can report touches in the fingerprint-on-
+display (FOD) area (register 0xCF = 3 arms it; 0xE1 holds the event,
+coordinates and down/up state), as in Nothing's GPL FT3519 driver.
+
+Add "fod_enable" (arm/disarm, restored on resume) and a poll()able
+"fod_state" ("down X Y" or "up") so userspace can light the sensor
+area and tell the fingerprint stack when a finger is present.
+---
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -120,6 +120,11 @@
+ 
+ 	struct regmap *regmap;
+ 
++	/* FT3519 fingerprint-on-display (FOD) area reports, from Nothing's GPL FT3519 driver. */
++	bool fod_armed;
++	bool fod_down;
++	u16 fod_x, fod_y;
++
+ #if defined(CONFIG_DEBUG_FS)
+ 	u8 *raw_buffer;
+ 	size_t raw_bufsize;
+@@ -298,6 +303,30 @@
+ 	.write = edt_M06_i2c_write,
+ };
+ 
++#define FT3519_REG_FOD_EN	0xcf	/* 3 = report FOD area touches, 0 = off */
++#define FT3519_REG_FOD_INFO	0xe1	/* id, event (0x26 = FOD), rate, -, x16, y16, 0 down / 1 up */
++#define FT3519_FOD_EVENT	0x26
++
++static void edt_ft3519_fod_update(struct edt_ft5x06_ts_data *tsdata)
++{
++	u8 info[9];
++	bool down;
++
++	if (regmap_bulk_read(tsdata->regmap, FT3519_REG_FOD_INFO, info, sizeof(info)))
++		return;
++	down = info[1] == FT3519_FOD_EVENT && info[8] == 0;
++	if (down == tsdata->fod_down && (!down ||
++	    (tsdata->fod_x == get_unaligned_be16(&info[4]) &&
++	     tsdata->fod_y == get_unaligned_be16(&info[6]))))
++		return;
++	tsdata->fod_down = down;
++	if (down) {
++		tsdata->fod_x = get_unaligned_be16(&info[4]);
++		tsdata->fod_y = get_unaligned_be16(&info[6]);
++	}
++	sysfs_notify(&tsdata->client->dev.kobj, NULL, "fod_state");
++}
++
+ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
+ {
+ 	struct edt_ft5x06_ts_data *tsdata = dev_id;
+@@ -363,6 +392,8 @@
+ 		}
+ 		input_mt_report_pointer_emulation(tsdata->input, true);
+ 		input_sync(tsdata->input);
++		if (READ_ONCE(tsdata->fod_armed))
++			edt_ft3519_fod_update(tsdata);
+ 		goto out;
+ 	}
+ 
+@@ -608,6 +639,49 @@
+ 
+ static DEVICE_ATTR_RO(crc_errors);
+ 
++static ssize_t fod_enable_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(to_i2c_client(dev));
++
++	return sysfs_emit(buf, "%d\n", tsdata->fod_armed);
++}
++
++static ssize_t fod_enable_store(struct device *dev, struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(to_i2c_client(dev));
++	bool on;
++	int error = kstrtobool(buf, &on);
++
++	if (error)
++		return error;
++	if (tsdata->version != EDT_FT3519)
++		return -EOPNOTSUPP;
++	mutex_lock(&tsdata->mutex);
++	error = regmap_write(tsdata->regmap, FT3519_REG_FOD_EN, on ? 3 : 0);
++	if (!error) {
++		WRITE_ONCE(tsdata->fod_armed, on);
++		if (!on && tsdata->fod_down) {
++			tsdata->fod_down = false;
++			sysfs_notify(&dev->kobj, NULL, "fod_state");
++		}
++	}
++	mutex_unlock(&tsdata->mutex);
++	return error ? error : count;
++}
++static DEVICE_ATTR_RW(fod_enable);
++
++/* "down X Y" or "up"; poll()able, notified on every change. */
++static ssize_t fod_state_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(to_i2c_client(dev));
++
++	if (tsdata->fod_down)
++		return sysfs_emit(buf, "down %u %u\n", tsdata->fod_x, tsdata->fod_y);
++	return sysfs_emit(buf, "up\n");
++}
++static DEVICE_ATTR_RO(fod_state);
++
+ static struct attribute *edt_ft5x06_attrs[] = {
+ 	&edt_ft5x06_attr_gain.dattr.attr,
+ 	&edt_ft5x06_attr_offset.dattr.attr,
+@@ -619,6 +693,8 @@
+ 	&dev_attr_fw_version.attr,
+ 	&dev_attr_header_errors.attr,
+ 	&dev_attr_crc_errors.attr,
++	&dev_attr_fod_enable.attr,
++	&dev_attr_fod_state.attr,
+ 	NULL
+ };
+ ATTRIBUTE_GROUPS(edt_ft5x06);
+@@ -639,6 +715,8 @@
+ 	if (reg_addr->reg_report_rate != NO_REGISTER)
+ 		regmap_write(regmap, reg_addr->reg_report_rate,
+ 			     tsdata->report_rate);
++	if (tsdata->version == EDT_FT3519 && tsdata->fod_armed)
++		regmap_write(regmap, FT3519_REG_FOD_EN, 3);
+ }
+ 
+ #ifdef CONFIG_DEBUG_FS
+-- 
+2.47.0
+
