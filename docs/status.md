@@ -1,6 +1,6 @@
 # Hardware status
 
-State on our reference phone (11 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, which runs on a Stage 104 development image (104g). "Works" means it was used, not just probed.
+State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, GPS and USB host mode, which run on Stage 105 development images (104i–104k) and are not published yet. "Works" means it was used, not just probed.
 
 | Component | Status | Notes |
 |---|---|---|
@@ -24,13 +24,13 @@ State on our reference phone (11 December 2026): Ubuntu 26.04 + Phosh 0.54, boot
 | TEE (Kinibi) | ✅ optional | driver loads and talks to the TEE; nothing in the default system uses it yet |
 | Hardware watchdog | ✅ works | fed by systemd (20 s) |
 | RTC | ✅ works | MT6685 exposes `/dev/rtc0`, sets the system clock at boot and accepts time updates. Offline boot, time set/readback and the Android round trip verified on Stage 97. |
-| Camera | 🚧 experimental | Front GC16B3C, two paths. **Raw path:** the camera receiver streams at 30 fps into a small app that does the image processing in software (libcamera's soft ISP), with auto-exposure, anti-banding, auto white balance and a colour matrix calibrated against Android photos; a 10-minute preview held 30.3 fps with no dropped frames. **Hardware ISP path (new):** the MT6878 ISP turns the sensor's raw frames into 1440×1082 NV21 at 30 fps, exposed as a V4L2 capture device with mmap, live exposure and gain controls and a simple auto-exposure loop; GStreamer captures it with no dropped frames. A camera broker grants one owner at a time and refuses access while the screen is locked. A small PipeWire bridge publishes the ISP camera to apps and takes the camera only while an app is streaming; GNOME Snapshot shows a live preview through the camera portal. Only one ISP mode so far (no full 16 MP stills); photo and video capture in Snapshot not tested yet; ISP white balance not adaptive yet. Rear cameras not started. The kernel patches are still trial-stage and not published yet. |
+| Camera | 🚧 experimental | Front GC16B3C through the MT6878 hardware ISP, shown to apps as **"CMF front camera"** through PipeWire. GNOME Snapshot gives an upright, mirrored 1080×1440 portrait preview at 30 fps, saves upright photos and records H.264 video with microphone audio (a 2.5-minute clip tested). Locking the screen pauses the camera and it comes back on unlock; killing the app or the bridge releases it cleanly; 50 open/close cycles and a 30-minute preview (54,560 frames, no drops, about 8% CPU, 42 °C) passed. The first frame takes about 3.8 s. The raw path (libcamera soft ISP, calibrated colour matrix) stays as a fallback. Not done yet: adaptive white balance and colour tuning on the ISP path, full 16 MP stills. Rear cameras not started. The kernel patches are still trial-stage and not published yet. |
 | Accelerometer and ambient light | ✅ works | The MT6878 SCP driver exposes the ICM4N607 accelerometer and LTR569 light sensor at boot. Verified automatic dimming and brightening on Stage 99. The owner confirmed portrait and both landscape orientations with the corrected mount matrix, carried in the Stage 99b device tree. |
 | Fingerprint | ❌ missing | |
 | NFC | ❌ missing | |
-| GPS/GNSS | ❌ missing | |
+| GPS/GNSS | 🚧 experimental | The phone's own MediaTek GNSS receiver runs through the vendor location daemon, taken read-only from the phone's Android vendor partition and run in a sandbox. Its NMEA goes to GPSD and GeoClue, so Linux apps get the location. An outdoor 3D fix has been seen; indoors there is no fix. It runs continuously and uses battery. Not published yet. |
 | Vibration | ❌ not tested | |
-| USB OTG / host | ❌ not tested | the port runs in gadget mode for the serial console |
+| USB OTG / host | 🚧 experimental | Dual-role USB with automatic switching: serial console and charging on a PC, USB host for a flash drive through a hub, either phone-powered (5 V, 500 mA cap, battery above 20%) or charger-powered. USB 2.0 High Speed. Charging from a PC is limited to 500 mA. No PD negotiation, fast charging or HDMI. Not published yet. |
 
 ## Reference device
 
@@ -51,5 +51,6 @@ Other units may differ. The **6 GB** model (India only) should work: the boot sh
 - RAM pstore doesn't survive resets on this phone (the bootloader clears it).
 - Don't unbind and rebind the sound card (`/sys/bus/platform/drivers/mt6878-cmf`): the rebind oopses (CFI) in `snd_soc_bind_card` and the next reboot hangs. Reboot instead.
 - The connectivity drivers are vendor code with a one-shot probe: if Wi-Fi calibration fails, reboot rather than reloading modules.
-- **A cold boot from power-off can come up without Wi-Fi and the modem** (`WF MCU init failed`, `missing inherited MD power ACK`); a normal reboot fixes it. Because the crash-log senders wait for the network inside `multi-user.target`, such a boot never reaches multi-user, and the next boot falls back to the rescue SD. Fix in progress.
+- **A cold boot from power-off can come up without Wi-Fi and the modem** (`WF MCU init failed`, `missing inherited MD power ACK`); a normal reboot fixes it. Such a boot no longer stalls before `multi-user.target`: the crash-log senders now wait for the network inside `ExecStart` ([guide step 8](guide/08-troubleshooting.md)), so the crash guard still records a good boot instead of falling back to the rescue SD.
 - An experimental camera test that stops with its memory lease held can leave a camera power domain on across warm reboots; the camera power controller then refuses to bind. Power the phone off fully to clear it.
+- **Camera hold after a raw-path stop (about 1 in 50).** The front sensor occasionally fails its standby check when the raw-path app closes, and the camera safety stop holds the camera. Power the phone off fully, not a warm reboot, to clear it; a diagnostic sensor build is logging the next occurrence.
