@@ -1,0 +1,32 @@
+From 8323c73690f3252ceffc832d42e10e245d593d0b Mon Sep 17 00:00:00 2001
+From: CMF mainline <cmf-mainline@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 02:20:45 +0000
+Subject: [PATCH] regulator: mt636x-rf: add the MT6369 VFP LDO
+
+The CMF Phone 1 powers its under-display Goodix fingerprint sensor from
+MT6369 VFP at 3.3 V. Its enable and low-power bits are at 0x1c07 and its
+voltage selector at 0x1da1, with the same 16-step table as VCN33 and VTP
+(index 13 is 3.3 V).
+
+Expose it so the fingerprint board-control driver can switch the sensor
+on only while it is in use.
+---
+ drivers/regulator/mt636x-rf-regulator.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/regulator/mt636x-rf-regulator.c b/drivers/regulator/mt636x-rf-regulator.c
+index 2b9905d07..bc91b49c8 100644
+--- a/drivers/regulator/mt636x-rf-regulator.c
++++ b/drivers/regulator/mt636x-rf-regulator.c
+@@ -150,6 +150,8 @@ static const struct regulator_desc mt6369_rf_rails[] = {
+ 	MT636X_RF_LDO(2, "vant18", 0x1cb2, 0x1e09, mt636x_rfio_uv),
+ 	MT636X_RF_LDO(3, "vmc", 0x1ca4, 0x1dad, mt6369_vcn33_uv),
+ 	MT636X_RF_LDO(5, "vtp", 0x1c15, 0x1da5, mt6369_vcn33_uv),
++	/* Fingerprint sensor supply, 3.3 V on the CMF Phone 1. */
++	MT636X_RF_LDO(6, "vfp", 0x1c07, 0x1da1, mt6369_vcn33_uv),
+ 	{
+ 		.id = 4, .name = "vmch-eint-low", .of_match = "vmch-eint-low",
+ 		.regulators_node = "regulators", .type = REGULATOR_VOLTAGE,
+-- 
+2.43.0
+

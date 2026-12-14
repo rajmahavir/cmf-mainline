@@ -1,0 +1,35 @@
+#!/bin/bash
+# Tell the fingerprint HAL when the screen turns on or off.
+#
+# On Android the Goodix driver gets this from MediaTek's display notifier,
+# which mainline does not have. This watches the DSI panel's DPMS state (or
+# the backlight's bl_power as a fallback) and writes screen_on / screen_off
+# to the board-control driver, which forwards it over netlink.
+# Run as root (systemd unit: cmf-fp-screen-events.service), from M3 on.
+set -u
+EV=/sys/class/misc/goodix_fp/event
+DPMS=$(ls /sys/class/drm/card*-DSI-*/dpms 2>/dev/null | head -1)
+BL=$(ls /sys/class/backlight/*/bl_power 2>/dev/null | head -1)
+
+screen_state() {
+	if [ -n "$DPMS" ]; then
+		[ "$(cat "$DPMS")" = On ] && echo on || echo off
+	elif [ -n "$BL" ]; then
+		[ "$(cat "$BL")" = 0 ] && echo on || echo off
+	else
+		echo on
+	fi
+}
+
+last=""
+while :; do
+	if [ -w "$EV" ]; then
+		now=$(screen_state)
+		if [ "$now" != "$last" ]; then
+			echo "screen_$now" > "$EV" && last=$now
+		fi
+	else
+		last=""
+	fi
+	sleep 0.5
+done

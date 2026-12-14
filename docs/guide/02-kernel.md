@@ -1,6 +1,6 @@
 # 2. Build the kernel
 
-The kernel is [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) at commit `12f2e9f04` (Linux 7.2 development, 28 Aug 2026) plus the 22 patches in `kernel/patches/`.
+The kernel is [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) at commit `12f2e9f04` (Linux 7.2 development, 28 Aug 2026) plus the 23 patches in `kernel/patches/`.
 
 | Patch | Area |
 |---|---|
@@ -26,6 +26,7 @@ The kernel is [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) 
 | 0020 | IIO: LTR569 proximity over the MT6878 SCP |
 | 0021 | clk/pmdomain: MT6878 camera clocks and camera power domains |
 | 0022 | pmdomain: RAW A power domain and camera DMA windows in display IOMMU bank 0 |
+| 0023 | regulator: mt636x-rf: add the MT6369 VFP LDO (fingerprint sensor supply) |
 
 `scripts/build-kernel.sh` builds two DTBs: `cmf-phone-1.dtb` (no camera) and `cmf-phone-1-camera.dtb`, which adds the camera nodes from `kernel/dts/mt6878-cmf-phone-1-camera.dtsi`. The camera DT leaves out the per-handset CSI trim (`mediatek,csi-efuse`); add your own phone's value locally.
 
