@@ -31,8 +31,12 @@ Every target below is relative to a measured baseline, never to a guessed number
    off and ARMv8.2-A code scheduled for the Cortex-A78 cores. Built next to the stock profile
    for a clean A/B.
 2. **GPU clocks**: no vendor table to copy; Panthor already gets the firmware's OPPs.
-   The knobs are the devfreq governor and its up/down thresholds. Phase 0 logs clock
-   residency (`trans_stat`) first, so each change is judged on the phone's own numbers.
+   Panthor's devfreq uses `simple_ondemand` with upthreshold 45, downdifferential 5 and
+   50 ms polling (mainline `panthor_devfreq.c`), never tuned for this phone. The kernel
+   config now also builds the `performance`, `powersave` and `userspace` governors, so the
+   benchmark can pin each OPP and measure its speed and power; the thresholds are then
+   chosen from those numbers. Takes effect with the next boot image (flash needs the
+   owner's OK).
 3. **Vulkan**: PanVK on this GPU is behind its broken-driver flag. vkmark and dEQP-VK
    results from phase 0 pick the first fixes to backport.
 
