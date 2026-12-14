@@ -20,15 +20,15 @@ Every target below is relative to a measured baseline, never to a guessed number
 | Phase | Work | Done when (measured with `bench/`) |
 |---|---|---|
 | 0. Baseline | Run `bench/cmf-gpu-bench.sh` on today's Mesa, and the same glmark2 source offscreen on Android, with GPU clock, temperature and battery power logged | Three runs each, scores within 3% of each other |
-| 1. Build and compiler | Reproducible cloud build (`mesa/`, CI `gpu-mesa`); `tuned` profile: LTO, NDEBUG, Cortex-A78 scheduling | `tuned` ≥ `stock` glmark2 score in 3 of 3 runs, no scene more than 3% slower |
+| 1. Build and compiler | Reproducible cloud build (`mesa/`, CI `gpu-mesa`); `tuned` profile: assertions off, Cortex-A78 scheduling | `tuned` ≥ `stock` glmark2 score in 3 of 3 runs, no scene more than 3% slower |
 | 2. Clocks and power | Panthor devfreq governor and thresholds over the firmware OPP table; idle down-clocking | Same or higher score at lower average battery power than phase 1; GPU at its lowest OPP while the screen is static |
 | 3. Driver | Backport Panfrost/PanVK fixes for Valhall v11 from Mesa main; make PanVK pass vkmark and a dEQP-VK subset; Zink on PanVK for desktop GL | vkmark completes every scene; Phosh and GTK run without the broken-Vulkan flag |
 | 4. Beat Android | Per-scene work on the slowest scenes from phase 0 | glmark2 score ≥ Android's and energy per frame ≤ Android's |
 
 ## First wins being prepared
 
-1. **Compiler profile** (`mesa/build-mesa.sh tuned`): link-time optimisation, assertions
-   off, ARMv8.2-A code scheduled for the Cortex-A78 cores. Built next to the stock profile
+1. **Compiler profile** (`mesa/build-mesa.sh tuned`): assertions
+   off and ARMv8.2-A code scheduled for the Cortex-A78 cores. Built next to the stock profile
    for a clean A/B.
 2. **GPU clocks**: no vendor table to copy; Panthor already gets the firmware's OPPs.
    The knobs are the devfreq governor and its up/down thresholds. Phase 0 logs clock

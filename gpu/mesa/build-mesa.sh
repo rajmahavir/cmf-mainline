@@ -9,7 +9,8 @@
 #
 # Profiles:
 #   stock  the build the phone runs today (docs/guide/04-rootfs.md), for A/B baselines
-#   tuned  stock + LTO + NDEBUG + ARMv8.2-A code tuned for the Cortex-A78 cores
+#   tuned  stock + NDEBUG (assertions off) + code scheduled for the Cortex-A78 cores
+#          (Mesa refuses LTO builds, so LTO is not used)
 #
 # Output in out/gpu-mesa/: cmf-gpu-mesa-<ver>-<profile>-arm64.tar.xz (installs to
 # /opt/cmf-gpu-mesa-<profile>), BUILDINFO.txt and SHA256SUMS.
@@ -39,7 +40,7 @@ tuned)
 	# Dimensity 7300: 4x Cortex-A78 + 4x Cortex-A55, both ARMv8.2-A. -march stays at the
 	# common baseline so the library runs on either core; -mtune schedules for the A78s,
 	# where the render threads run.
-	OPTS=(-Dbuildtype=release -Db_ndebug=true -Db_lto=true)
+	OPTS=(-Dbuildtype=release -Db_ndebug=true)
 	CFLAGS_EXTRA="-march=armv8.2-a -mtune=cortex-a78"
 	;;
 *)
@@ -74,8 +75,21 @@ for p in titan2/patches/mesa/*.patch "$HERE"/patches/*.patch; do
 	patch -d "$SRC" -p1 --forward --batch < "$p"
 done
 
+# Ubuntu 26.04 has wayland-protocols 1.47; Mesa 26.3 needs 1.49 and falls back to its wrap.
+# The 1.49 headers fail wayland-scanner 1.24's built-in DTD check, which --strict turns into
+# an error. The generated headers are identical without --strict, so drop it there only.
+(cd "$SRC" && meson subprojects download wayland-protocols)
+WLP=$(ls -d "$SRC"/subprojects/wayland-protocols-*/ 2>/dev/null | head -1 || true)
+if [ -n "$WLP" ]; then
+	grep -rl --include=meson.build -e "'--strict'" "$WLP" | xargs -r sed -i "s/'--strict', *//g; s/, *'--strict'//g; s/'--strict'//g"
+	if grep -r --include=meson.build -e "--strict" "$WLP"; then
+		echo "--strict still set in $WLP" >&2
+		exit 1
+	fi
+fi
+
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(stat -c %Y "$SRC/VERSION")}
-CFLAGS="-O2 -g0 -ffile-prefix-map=$SRC=. $CFLAGS_EXTRA"
+CFLAGS="-g0 -ffile-prefix-map=$SRC=. $CFLAGS_EXTRA"
 meson setup build "$SRC" --prefix="$PREFIX" --libdir=lib \
 	-Dgallium-drivers=panfrost -Dvulkan-drivers=panfrost \
 	-Dplatforms=wayland -Dglx=disabled \
