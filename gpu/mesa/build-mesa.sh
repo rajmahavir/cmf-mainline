@@ -81,8 +81,8 @@ done
 (cd "$SRC" && meson subprojects download wayland-protocols)
 WLP=$(ls -d "$SRC"/subprojects/wayland-protocols-*/ 2>/dev/null | head -1 || true)
 if [ -n "$WLP" ]; then
-	grep -rl --include=meson.build -e "'--strict'" "$WLP" | xargs -r sed -i "s/'--strict', *//g; s/, *'--strict'//g; s/'--strict'//g"
-	if grep -r --include=meson.build -e "--strict" "$WLP"; then
+	find "$WLP" -name meson.build -exec sed -i "s/'--strict', *//g; s/, *'--strict'//g; s/'--strict'//g" {} +
+	if grep -rn --include=meson.build -e "--strict" "$WLP"; then
 		echo "--strict still set in $WLP" >&2
 		exit 1
 	fi
