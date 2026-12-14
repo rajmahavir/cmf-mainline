@@ -92,6 +92,10 @@ The port went from a black screen to a daily-usable phone in about two weeks of 
 - **Source published (14 Dec):** the camera, GPS and USB code is in `camera/`, `gps/` and `usb/`, and proximity is patch 0020.
 - Next: packaging (F5), then colour tuning and full-resolution stills from one Android reference session.
 
+## Fingerprint, kernel side (14 Dec, experimental, untested)
+
+- **Board control (14 Dec):** the Goodix sensor is read and matched inside the Kinibi TEE by the phone's own software, so Linux only needs its supply, pins, reset and interrupt. Patch 0021 adds the MT6369 VFP supply, the device trees gain the sensor node (pins checked against the phone's own overlay) and `drivers-oot/goodix-fp` provides `/dev/goodix_fp` with the interface the stock fingerprint HAL expects. Built in the cloud; the M1/M2 phone test is next.
+
 ## Lessons
 1. Get a **serial console** working before anything else, and keep it working in every failure mode.
 2. **Flash one partition**, keep the rollback image and check hashes every time.
