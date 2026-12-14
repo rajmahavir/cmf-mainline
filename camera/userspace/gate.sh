@@ -3,6 +3,7 @@
 set -euo pipefail
 export LC_ALL=C
 # Stage 105 F1b: 104i (128 MiB scanout pool, disp-iommu pool from DT); 104g stays accepted for rollback.
+# Stage 105 R2: fail on the domain-3 latch and on a camera power controller that failed to probe.
 # Stage 105 R3: approved images come from the shared list (yuv-capable lines), not this file.
 readonly boot_list=/etc/cmf-camera/approved-boots
 readonly boot=/dev/disk/by-partlabel/boot_a
@@ -27,6 +28,25 @@ actual_boot=$(sha256sum "$boot" | cut -d" " -f1)
 [[ " ${boot_hashes//$'\n'/ } " == *" $actual_boot "* ]] || fail "boot_a $actual_boot is not a yuv-capable image in $boot_list"
 printf 'boot_a %s: OK\n' "$actual_boot"
 [[ $(findmnt -n -o SOURCE,FSTYPE /) == '/dev/mapper/cmf-root ext4' ]] || fail 'expected the internal ext4 root'
+
+# Stage 105 R2: a warm reboot after a camera hold can leave CSI-RX domain 3 on
+# ("must be quiescent/off"); the controller then fails to probe and the camera
+# can't open, though everything else is healthy. Normal state: the controller is
+# bound, or deferred only on its domain-@a supply. Arguments are for tests only.
+readonly cam_pc=1c001000.syscon:camera-power-controller
+camera_power_ok() {
+    local deferred_file=${1:-/sys/kernel/debug/devices_deferred} kernel_log=${2:-}
+    [[ -n $kernel_log ]] || kernel_log=$(journalctl -b -k --no-pager -o cat) ||
+        fail 'cannot read the kernel journal'
+    if grep -q 'must be quiescent/off' <<< "$kernel_log"; then
+        fail 'camera power domain latched on (must be quiescent/off): power off fully, not a reboot'
+    fi
+    [[ -e /sys/bus/platform/devices/$cam_pc ]] || fail "$cam_pc is missing"
+    [[ -e /sys/bus/platform/devices/$cam_pc/driver ]] && return 0
+    [[ -r $deferred_file ]] || fail "$deferred_file unreadable (is debugfs mounted?)"
+    grep -Eq "^$cam_pc[[:space:]].*power-domain@a: failed to get power supply" "$deferred_file" ||
+        fail "$cam_pc is neither bound nor deferred on its domain-@a supply: power off fully, not a reboot"
+}
 
 irq_clear() {
     awk '$1 == "172:" {
@@ -64,6 +84,8 @@ ready() {
     pgrep -u 1000 -x phosh >/dev/null
 }
 
+camera_power_ok
+printf 'camera power controller: OK\n'
 deadline=$(( $(uptime_seconds) + 120 ))
 until ready; do
     (( $(uptime_seconds) < deadline )) || fail "$1 readiness deadline"
