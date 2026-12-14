@@ -1,0 +1,1851 @@
+From 37208065e59386ec28d2e2e26da576ebaa60bf20 Mon Sep 17 00:00:00 2001
+From: CMF mainline <cmf-mainline@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 02:36:52 +0000
+Subject: [PATCH 22/22] pmdomain: mediatek: mt6878: RAW A domain and camera DMA
+ windows
+
+Add the CAM_RAWA power domain and its clocks, and let camera clients
+map DMA windows through display IOMMU bank 0: single and double-slot
+CAMSV windows, RAW A IMGO/YUVO writers, the command queue and the
+statistics buffers. Each mapping is armed and torn down through a
+stop/arm/drained contract so the engine is quiet before its pages go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/mediatek/clk-mt6878-cam.c         |   84 +-
+ .../mediatek/mt6878-camera-pm-domains.h       |   16 +
+ drivers/pmdomain/mediatek/mt6878-disp-iommu.c | 1385 ++++++++++++++++-
+ drivers/pmdomain/mediatek/mtk-pm-domains.c    |   43 +-
+ .../dt-bindings/clock/mediatek,mt6878-clock.h |    8 +
+ .../dt-bindings/power/mediatek,mt6878-power.h |    1 +
+ .../linux/soc/mediatek/mt6878-disp-iommu.h    |   41 +
+ 7 files changed, 1542 insertions(+), 36 deletions(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt6878-cam.c b/drivers/clk/mediatek/clk-mt6878-cam.c
+index 320299923..be1dc468a 100644
+--- a/drivers/clk/mediatek/clk-mt6878-cam.c
++++ b/drivers/clk/mediatek/clk-mt6878-cam.c
+@@ -16,16 +16,27 @@
+ #include <linux/slab.h>
+ 
+ #define CAM_MAIN_PWR_CON 0x0e48
++#define CAM_RAWA_PWR_CON 0x0e50
+ #define CAM_MAIN_READY (BIT(0) | BIT(2) | BIT(3) | BIT(30) | BIT(31))
+ #define CAM_MAIN_INACCESSIBLE (BIT(1) | BIT(4))
+ #define CAM_GATE_STATUS 0x0
+ #define CAM_GATE_SET 0x4
+ #define CAM_GATE_CLEAR 0x8
++#define CAM_GATE_GROUP1 0x4c
++
++enum mt6878_cam_bank {
++	CAM_BANK_MAIN,
++	CAM_BANK_RAWA,
++	CAM_BANK_YUVA,
++	CAM_BANK_COUNT,
++};
+ 
+ struct mt6878_cam_gate_desc {
+ 	const char *name;
+ 	const char *parent;
+ 	u8 bit;
++	u8 bank_offset;
++	enum mt6878_cam_bank bank;
+ };
+ 
+ struct mt6878_cam_clock_data {
+@@ -39,23 +50,34 @@ struct mt6878_cam_gate {
+ 	struct regmap *spm;
+ 	void __iomem *base;
+ 	u32 mask;
++	u32 pwr_con;
+ };
+ 
+-static const struct mt6878_cam_gate_desc mt6878_cam_main_gates[CLK_CAM_M_NR_CLK] = {
+-	[CLK_CAM_MAIN_LARB13] = { "cam_m_larb13", "cam_ck", 0 },
+-	[CLK_CAM_MAIN_LARB14] = { "cam_m_larb14", "cam_ck", 1 },
+-	[CLK_CAM_MAIN_LARB29] = { "cam_m_larb29", "cam_ck", 3 },
+-	[CLK_CAM_MAIN_CAM] = { "cam_m_cam", "cam_ck", 4 },
+-	[CLK_CAM_MAIN_CAM_MRAW] = { "cam_m_cam_mraw", "cam_ck", 8 },
+-	[CLK_CAM_MAIN_CAMTG] = { "cam_m_camtg", "camtm_ck", 9 },
+-	[CLK_CAM_MAIN_SENINF] = { "cam_m_seninf", "cam_ck", 10 },
+-	[CLK_CAM_MAIN_CAM2MM0_GALS] = { "cam_m_cam2mm0_gals", "cam_ck", 16 },
+-	[CLK_CAM_MAIN_CAM2MM1_GALS] = { "cam_m_cam2mm1_gals", "cam_ck", 17 },
++static const struct mt6878_cam_gate_desc mt6878_cam_main_gates[CLK_CAM_MAIN_STAGE104_NR_CLK] = {
++	[CLK_CAM_MAIN_LARB13] = { "cam_m_larb13", "cam_ck", 0, 0 },
++	[CLK_CAM_MAIN_LARB14] = { "cam_m_larb14", "cam_ck", 1, 0 },
++	[CLK_CAM_MAIN_LARB29] = { "cam_m_larb29", "cam_ck", 3, 0 },
++	[CLK_CAM_MAIN_CAM] = { "cam_m_cam", "cam_ck", 4, 0 },
++	[CLK_CAM_MAIN_CAM_SUBA] = { "cam_m_cam_suba", "cam_ck", 5, 0 },
++	[CLK_CAM_MAIN_CAM_MRAW] = { "cam_m_cam_mraw", "cam_ck", 8, 0 },
++	[CLK_CAM_MAIN_CAMTG] = { "cam_m_camtg", "camtm_ck", 9, 0 },
++	[CLK_CAM_MAIN_SENINF] = { "cam_m_seninf", "cam_ck", 10, 0 },
++	[CLK_CAM_MAIN_CAMSV_TOP] = { "cam_m_camsv", "cam_ck", 11, 0 },
++	[CLK_CAM_MAIN_CAMSV_E_CON_1] = { "cam_m_camsv_e_con_1", "cam_ck", 4, CAM_GATE_GROUP1 },
++	[CLK_CAM_MAIN_CAM2MM0_GALS] = { "cam_m_cam2mm0_gals", "cam_ck", 16, 0 },
++	[CLK_CAM_MAIN_CAM2MM1_GALS] = { "cam_m_cam2mm1_gals", "cam_ck", 17, 0 },
++	/* NothingOSS mt6878: RAWA GALS are also required for LARB16 and genpd. */
++	[CLK_CAM_MAIN_RAWA_LARBX] = { "cam_ra_larbx", "cam_ck", 0, 0, CAM_BANK_RAWA },
++	[CLK_CAM_MAIN_RAWA_CAM] = { "cam_ra_cam", "cam_ck", 1, 0, CAM_BANK_RAWA },
++	[CLK_CAM_MAIN_RAWA_CAMTG] = { "cam_ra_camtg", "cam_ck", 2, 0, CAM_BANK_RAWA },
++	[CLK_CAM_MAIN_RAWA_RAW2MM_GALS] = { "cam_ra_raw2mm_gals", "cam_ck", 3, 0, CAM_BANK_RAWA },
++	[CLK_CAM_MAIN_RAWA_YUV2RAW2MM_GALS] = { "cam_ra_yuv2raw2mm", "cam_ck", 4, 0, CAM_BANK_RAWA },
++	[CLK_CAM_MAIN_YUVA_LARBX] = { "cam_ya_larbx", "cam_ck", 0, 0, CAM_BANK_YUVA },
+ };
+ 
+ static const struct mt6878_cam_gate_desc mt6878_cam_mraw_gates[CLK_CAM_MR_NR_CLK] = {
+-	[CLK_CAM_MR_LARBX] = { "cam_mr_larbx", "cam_ck", 0 },
+-	[CLK_CAM_MR_GALS] = { "cam_mr_gals", "cam_ck", 1 },
++	[CLK_CAM_MR_LARBX] = { "cam_mr_larbx", "cam_ck", 0, 0 },
++	[CLK_CAM_MR_GALS] = { "cam_mr_gals", "cam_ck", 1, 0 },
+ };
+ 
+ static const struct mt6878_cam_clock_data mt6878_cam_main_data = {
+@@ -73,7 +95,7 @@ static int mt6878_cam_gate_check_power(struct mt6878_cam_gate *gate)
+ 	unsigned int val;
+ 	int ret;
+ 
+-	ret = regmap_read(gate->spm, CAM_MAIN_PWR_CON, &val);
++	ret = regmap_read(gate->spm, gate->pwr_con, &val);
+ 	if (ret)
+ 		return ret;
+ 	if ((val & (CAM_MAIN_READY | CAM_MAIN_INACCESSIBLE)) != CAM_MAIN_READY)
+@@ -126,8 +148,8 @@ static int mt6878_cam_clock_probe(struct platform_device *pdev)
+ 	struct clk_hw_onecell_data *clocks;
+ 	struct mt6878_cam_gate *gates;
+ 	struct regmap *spm;
+-	void __iomem *base;
+-	unsigned int i;
++	void __iomem *bases[CAM_BANK_COUNT] = {};
++	unsigned int i, count;
+ 	int ret;
+ 
+ 	if (!match)
+@@ -135,16 +157,29 @@ static int mt6878_cam_clock_probe(struct platform_device *pdev)
+ 	spm = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,spm");
+ 	if (IS_ERR(spm))
+ 		return dev_err_probe(dev, PTR_ERR(spm), "missing SPM status regmap\n");
+-	base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(base))
+-		return PTR_ERR(base);
+-	clocks = devm_kzalloc(dev, struct_size(clocks, hws, match->count), GFP_KERNEL);
+-	gates = devm_kcalloc(dev, match->count, sizeof(*gates), GFP_KERNEL);
++	bases[CAM_BANK_MAIN] = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(bases[CAM_BANK_MAIN]))
++		return PTR_ERR(bases[CAM_BANK_MAIN]);
++
++	count = match->count;
++	if (match == &mt6878_cam_main_data) {
++		count = CLK_CAM_M_NR_CLK;
++		if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "rawa")) {
++			bases[CAM_BANK_RAWA] = devm_platform_ioremap_resource_byname(pdev, "rawa");
++			bases[CAM_BANK_YUVA] = devm_platform_ioremap_resource_byname(pdev, "yuva");
++			if (IS_ERR(bases[CAM_BANK_RAWA]) || IS_ERR(bases[CAM_BANK_YUVA]))
++				return dev_err_probe(dev, -ENODEV, "incomplete RAWA clock resources\n");
++			count = match->count;
++		}
++	}
++
++	clocks = devm_kzalloc(dev, struct_size(clocks, hws, count), GFP_KERNEL);
++	gates = devm_kcalloc(dev, count, sizeof(*gates), GFP_KERNEL);
+ 	if (!clocks || !gates)
+ 		return -ENOMEM;
+-	clocks->num = match->count;
++	clocks->num = count;
+ 
+-	for (i = 0; i < match->count; i++) {
++	for (i = 0; i < count; i++) {
+ 		const struct mt6878_cam_gate_desc *desc = &match->gates[i];
+ 		struct clk_init_data init = {
+ 			.name = desc->name,
+@@ -154,14 +189,15 @@ static int mt6878_cam_clock_probe(struct platform_device *pdev)
+ 			.flags = CLK_IGNORE_UNUSED,
+ 		};
+ 
+-		if (!desc->name) {
++		if (!desc->name || !bases[desc->bank]) {
+ 			clocks->hws[i] = ERR_PTR(-ENOENT);
+ 			continue;
+ 		}
+ 		gates[i].hw.init = &init;
+ 		gates[i].dev = dev;
+ 		gates[i].spm = spm;
+-		gates[i].base = base;
++		gates[i].base = bases[desc->bank] + desc->bank_offset;
++		gates[i].pwr_con = desc->bank == CAM_BANK_MAIN ? CAM_MAIN_PWR_CON : CAM_RAWA_PWR_CON;
+ 		gates[i].mask = BIT(desc->bit);
+ 		ret = devm_clk_hw_register(dev, &gates[i].hw);
+ 		if (ret)
+diff --git a/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h b/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h
+index 1b0b37728..0ffdd3f63 100644
+--- a/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h
+@@ -14,6 +14,7 @@
+  */
+ #define CAM_COLD_OFF (MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_REQUIRE_OFF)
+ 
++/* CAM_SUBA follows the vendor mt6878 SCPSYS descriptor. */
+ static const struct scpsys_domain_data mt6878_camera_domains[] = {
+ 	[MT6878_POWER_DOMAIN_CSI_RX] = {
+ 		.name = "csi-rx",
+@@ -52,6 +53,21 @@ static const struct scpsys_domain_data mt6878_camera_domains[] = {
+ 			BUS_PROT_WR_IGN(INFRA, BIT(30), 0x0c14, 0x0c18, 0x0c1c),
+ 		},
+ 	},
++	[MT6878_POWER_DOMAIN_CAM_RAWA] = {
++		.name = "cam-rawa",
++		.ctl_offs = 0x0e50,
++		.pwr_sta_offs = 0x0e50,
++		.pwr_sta2nd_offs = 0x0e50,
++		.sta_mask = BIT(30),
++		.sta2nd_mask = BIT(31),
++		.sram_pdn_bits = BIT(8),
++		.sram_pdn_ack_bits = BIT(12),
++		.caps = CAM_COLD_OFF,
++		.bp_cfg = {
++			BUS_PROT_WR_IGN(INFRA, BIT(25), 0x0c14, 0x0c18, 0x0c1c),
++			BUS_PROT_WR_IGN(INFRA, BIT(26), 0x0c14, 0x0c18, 0x0c1c),
++		},
++	},
+ };
+ 
+ static enum scpsys_bus_prot_block mt6878_camera_bus_prot_blocks[] = {
+diff --git a/drivers/pmdomain/mediatek/mt6878-disp-iommu.c b/drivers/pmdomain/mediatek/mt6878-disp-iommu.c
+index 072eb3025..5abbea9b6 100644
+--- a/drivers/pmdomain/mediatek/mt6878-disp-iommu.c
++++ b/drivers/pmdomain/mediatek/mt6878-disp-iommu.c
+@@ -12,20 +12,28 @@
+  *   program re-opens the MMSYS crossbar (security 0xa00-0xa08) that a DISP
+  *   power cycle locks, and makes larb ports secure, which needs translation.
+  */
++
+ #include <linux/arm-smccc.h>
+ #include <linux/bitfield.h>
+ #include <linux/bits.h>
+ #include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/fs.h>
+ #include <linux/io.h>
+ #include <linux/io-pgtable.h>
+ #include <linux/iommu.h>
+ #include <linux/iopoll.h>
+ #include <linux/irqflags.h>
+ #include <linux/ktime.h>
++#include <linux/miscdevice.h>
+ #include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/of_address.h>
++#include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/sched/task.h>
+ #include <linux/sizes.h>
+ #include <linux/workqueue.h>
+ #include <linux/soc/mediatek/mt6878-disp-iommu.h>
+@@ -122,10 +130,166 @@ static void snapshot(const char *when)
+ 		readl(larb + LARB_NONSEC_CON(RDMA0_PORT)), readl(ovl + OVL_L0_ADDR));
+ }
+ 
+-static bool faults(void)
++enum bank_fault_kind {
++	BANK_FAULT_NONE,
++	BANK_FAULT_CAMERA,
++	BANK_FAULT_DISPLAY,
++	BANK_FAULT_UNKNOWN,
++	BANK_FAULT_MIXED,
++};
++
++#define REG_INT_CONTROL0	0x120
++#define REG_INT_MAIN		0x124
++#define REG_MMU1_FAULT_VA	0x144
++#define REG_MMU1_INT_ID		0x154
++#define F_INT_CLEAR		BIT(12)
++#define F_INV_DONE		BIT(4)
++#define F_TF0			BIT(0)
++#define F_TF1			BIT(7)
++#define F_TF			(F_TF0 | F_TF1)
++#define FAULT_MASTER_MASK	GENMASK(12, 2)
++#define CAMSV_E_WDMA		0x1998
++#define CAMSV_E_CQI		0x1988
++/* NothingOSS MT6878 iommu_port.h: tf_larb 0x30, ports 0 through 16. */
++#define RAWA_FAULT_LARB		(0x30 << 7)
++#define RAWA_FAULT_LAST		(RAWA_FAULT_LARB | (16 << 2))
++/* NothingOSS MT6878 iommu_port.h: LARB17 (YUV A) tf_larb 0x3e, ports 0 through 7. */
++#define YUVA_FAULT_LARB		(0x3e << 7)
++#define YUVA_FAULT_LAST		(YUVA_FAULT_LARB | (7 << 2))
++
++struct bank_fault {
++	u32 st0, st1;
++	u32 va[2], id[2];
++	bool unstable;
++};
++
++static DEFINE_SPINLOCK(fault_lock);
++static bool camera_blocked;
++static bool fault_irq_enabled;
++static int fault_irq;
++static struct device *bank_dev;
++static u32 live_ttbr;
++
++static bool fault_master_is_rawa(u32 id)
++{
++	u32 master = id & FAULT_MASTER_MASK;
++
++	return (master >= RAWA_FAULT_LARB && master <= RAWA_FAULT_LAST) ||
++	       (master >= YUVA_FAULT_LARB && master <= YUVA_FAULT_LAST);
++}
++
++static enum bank_fault_kind fault_master(u32 id)
++{
++	u32 master = id & FAULT_MASTER_MASK;
++
++	if (master == CAMSV_E_WDMA || master == CAMSV_E_CQI || fault_master_is_rawa(id))
++		return BANK_FAULT_CAMERA;
++
++	/* MT6878 MM port table: display LARBs 0/1 and LARB2 display fake. */
++	if (master <= (6 << 2) ||
++	    (master >= (0x8 << 7) && master <= ((0x8 << 7) | (5 << 2))) ||
++	    master == ((0x12 << 7) | (4 << 2)))
++		return BANK_FAULT_DISPLAY;
++
++	return BANK_FAULT_UNKNOWN;
++}
++
++static enum bank_fault_kind classify_fault(const struct bank_fault *f)
+ {
+-	return (readl(bank + REG_FAULT_ST0) & L2_FAULTS) ||
+-	       (readl(bank + REG_FAULT_ST1) & MAIN_FAULTS);
++	enum bank_fault_kind result = BANK_FAULT_NONE;
++	unsigned int i;
++
++	if (f->unstable)
++		return BANK_FAULT_UNKNOWN;
++	if ((f->st0 & ~F_INV_DONE) || (f->st1 & ~F_TF))
++		result = BANK_FAULT_UNKNOWN;
++
++	for (i = 0; i < 2; i++) {
++		enum bank_fault_kind master;
++
++		if (!(f->st1 & (i ? F_TF1 : F_TF0)))
++			continue;
++
++		master = fault_master(f->id[i]);
++		if (result != BANK_FAULT_NONE && result != master)
++			return BANK_FAULT_MIXED;
++		result = master;
++	}
++
++	return result;
++}
++
++static bool attach_fault_fallback(const struct bank_fault *f,
++				  enum bank_fault_kind kind)
++{
++	/* A report containing RAW A or YUV A cannot send display to bypass, even when mixed. */
++	if (((f->st1 & F_TF0) && fault_master_is_rawa(f->id[0])) ||
++	    ((f->st1 & F_TF1) && fault_master_is_rawa(f->id[1])))
++		return false;
++
++	/* Preserve the legacy display watch's masks and port fallback. */
++	return kind != BANK_FAULT_CAMERA &&
++	       ((f->st0 & L2_FAULTS) || (f->st1 & MAIN_FAULTS));
++}
++
++static struct bank_fault read_fault(void)
++{
++	struct bank_fault f = {
++		.st0 = readl(bank + REG_FAULT_ST0),
++		.st1 = readl(bank + REG_FAULT_ST1),
++	};
++
++	if (f.st1 & F_TF0) {
++		f.va[0] = readl(bank + REG_MMU0_FAULT_VA);
++		f.id[0] = readl(bank + REG_MMU0_INT_ID);
++	}
++	if (f.st1 & F_TF1) {
++		f.va[1] = readl(bank + REG_MMU1_FAULT_VA);
++		f.id[1] = readl(bank + REG_MMU1_INT_ID);
++	}
++
++	f.unstable = ((f.st0 ^ readl(bank + REG_FAULT_ST0)) & ~F_INV_DONE) ||
++		     f.st1 != readl(bank + REG_FAULT_ST1);
++	return f;
++}
++
++static void report_bank_fault(const struct bank_fault *f,
++			      enum bank_fault_kind kind)
++{
++	unsigned int i;
++
++	pr_warn_ratelimited("cmf-dispiommu: bank0 class=%d st=%#x/%#x unstable=%u\n",
++			    kind, f->st0, f->st1, f->unstable);
++	for (i = 0; i < 2; i++) {
++		u32 va = f->va[i];
++		u64 iova = ((u64)FIELD_GET(GENMASK(11, 9), va) << 32) |
++			   (va & GENMASK(31, 12));
++
++		if (!(f->st1 & (i ? F_TF1 : F_TF0)))
++			continue;
++		pr_warn_ratelimited("cmf-dispiommu: mmu%u master=%#x raw=%#x iova=%#llx %s\n",
++				    i, (u32)(f->id[i] & FAULT_MASTER_MASK),
++				    f->id[i], iova, (va & BIT(1)) ? "write" : "read");
++	}
++}
++
++/* Boot attach has exclusive ownership of the table and no camera lease. */
++static bool attach_fault(void)
++{
++	struct bank_fault f = read_fault();
++	enum bank_fault_kind kind = classify_fault(&f);
++	unsigned long flags;
++
++	if (kind == BANK_FAULT_NONE)
++		return false;
++
++	spin_lock_irqsave(&fault_lock, flags);
++	if (!camera_blocked)
++		report_bank_fault(&f, kind);
++	camera_blocked = true;
++	spin_unlock_irqrestore(&fault_lock, flags);
++
++	return attach_fault_fallback(&f, kind);
+ }
+ 
+ static u32 token(u16 id)
+@@ -210,6 +374,1196 @@ static int map_identity(unsigned long iova, phys_addr_t pa, size_t size)
+ 	return 0;
+ }
+ 
++#define CAMERA_WINDOW_START	0x30000000UL
++#define CAMERA_WINDOW_END	0x31000000UL
++#define CAMERA_OFFSET		SZ_64K
++#define CAMERA_IOVA		(CAMERA_WINDOW_START + CAMERA_OFFSET)
++#define CAMERA_MAX_SIZE		(4608U * 1296U)
++#define CAMERA_GUARD_SIZE	(2 * SZ_4K)
++#define CAMERA_POOL_START	0x60000000ULL
++#define CAMERA_POOL_SIZE	SZ_8M
++#define CAMERA_SLOT_BYTES	0x390000UL
++#define CAMERA_SLOT_B_IOVA	(CAMERA_WINDOW_START + 0x3a2000UL)
++#define CAMERA_SLOT_B_PHYS	(CAMERA_POOL_START + 0x3a2000ULL)
++#define CAMERA_PAIR_SPAN		(CAMERA_SLOT_B_IOVA + CAMERA_SLOT_BYTES - CAMERA_IOVA)
++#define CAMERA_CENTRAL_BASE	0x1a104000
++#define RAWA_OUTER_BASE		0x1a030000
++#define RAWA_INNER_BASE		0x1a038000
++#define RAWA_LARB_BASE		0x1a026000
++#define RAWA_IMGO_PORT		5
++#define RAWA_BANK_SEL		GENMASK(15, 8)
++#define RAWA_PATH_SEL		GENMASK(19, 16)
++#define RAWA_PORT_OSTD		(0x280 + 4 * RAWA_IMGO_PORT)
++#define RAWA_PORT_INT_OSTD	(0x780 + 4 * RAWA_IMGO_PORT)
++#define YUVA_LARB_BASE		0x1a027000
++#define YUVA_YUVO_PORT		0
++#define LARB_PORT_OSTD(p)	(0x280 + 4 * (p))
++#define LARB_PORT_INT_OSTD(p)	(0x780 + 4 * (p))
++
++/* One translated writer port per RAW A lease: IMGO on LARB16 or YUVO on LARB17. */
++struct rawa_port_desc {
++	phys_addr_t base;
++	u32 larb_id;
++	unsigned int index;
++	const char *phandle;
++	const char *region;
++};
++
++static const struct rawa_port_desc rawa_imgo = {
++	RAWA_LARB_BASE, 16, RAWA_IMGO_PORT, "mediatek,larb", "cmf-rawa-imgo",
++};
++static const struct rawa_port_desc rawa_yuvo = {
++	YUVA_LARB_BASE, 17, YUVA_YUVO_PORT, "mediatek,yuv-larb", "cmf-rawa-yuvo",
++};
++
++/* Am23: CQI_R1 is LARB16 port 0; a separate read-only extent shares the
++ * existing exclusive RAWA cookie and fault lifetime with the YUVO writer. */
++#define RAWA_CQ_BYTES SZ_16K
++static const struct rawa_port_desc rawa_cqi = {
++ RAWA_LARB_BASE, 16, 0, "mediatek,larb", "cmf-rawa-cqi",
++};
++static const struct rawa_port_desc rawa_yuvo_cq = {
++ YUVA_LARB_BASE, 17, YUVA_YUVO_PORT, "mediatek,yuv-larb", "cmf-rawa-yuvo-cq",
++};
++
++/* Am33: the RAW A statistics writers (FLKO, TSFSO, AAO, AAHO, LTMSO, LTMSHO,
++ * FHO) share LARB16 ports. One write-only extent follows the CQ extent and its
++ * guard. Every LARB16 port except CQI (and the reserved 13) is translated for
++ * the lease, so traffic from any unexpected port faults on an unmapped IOVA
++ * instead of reaching physical memory. */
++#define RAWA_STATS_IOVA		(CAMERA_SLOT_B_IOVA + RAWA_CQ_BYTES + CAMERA_GUARD_SIZE)
++#define RAWA_STATS_PHYS		(CAMERA_SLOT_B_PHYS + RAWA_CQ_BYTES + CAMERA_GUARD_SIZE)
++#define RAWA_STATS_BYTES	SZ_4M
++#define RAWA_STATS_SPAN		(RAWA_STATS_IOVA + RAWA_STATS_BYTES - CAMERA_IOVA)
++#define RAWA_STATS_PORTS	(GENMASK(15, 1) & ~BIT(13))
++static_assert(RAWA_STATS_PHYS + RAWA_STATS_BYTES <= CAMERA_POOL_START + CAMERA_POOL_SIZE);
++static_assert(RAWA_STATS_IOVA + RAWA_STATS_BYTES + CAMERA_GUARD_SIZE <= CAMERA_WINDOW_END);
++static const struct rawa_port_desc rawa_yuvo_stats = {
++ YUVA_LARB_BASE, 17, YUVA_YUVO_PORT, "mediatek,yuv-larb", "cmf-rawa-yuvo-stats",
++};
++struct camera_lease {
++	struct device *dev;
++	struct module *owner;
++	void (*stop)(void *data);
++	void *data;
++	u64 cookie;
++	size_t bytes;
++	bool paired, cq;
++ void __iomem *cqi_larb;
++ u32 cqi_saved;
++ bool cqi_written;
++ bool stats;
++ u32 stats_saved[16];
++ u16 stats_written;
++	u32 int_control0, int_main;
++	bool armed;
++	bool releasing;
++	void __iomem *rawa_larb;
++	const struct rawa_port_desc *rawa_port;
++	u32 rawa_port_saved;
++	bool rawa_port_written;
++};
++
++static DEFINE_MUTEX(state_lock);
++static struct camera_lease camera;
++static u64 next_cookie;
++static bool window_checked, quarantined;
++
++/*
++ * A broker fd owns exclusion for the lifetime of the service. A hardware
++ * lease must be marked pending before preparation and marked clean only
++ * after postflight. Closing a pending fd latches exclusion until reboot.
++ */
++enum camera_exclusion_owner {
++	CAMERA_EXCLUSION_IDLE,
++	CAMERA_EXCLUSION_BROKER,
++	CAMERA_EXCLUSION_BROKER_PENDING,
++	CAMERA_EXCLUSION_BROKER_RETAINED,
++	CAMERA_EXCLUSION_RAWA,
++};
++
++#define CAMERA_EXCLUSION_PENDING	_IO('C', 0)
++#define CAMERA_EXCLUSION_CLEAN		_IO('C', 1)
++
++static enum camera_exclusion_owner camera_exclusion;
++static bool camera_exclusion_ready;
++static struct task_struct *rawa_claimant;
++
++static int camera_exclusion_open(struct inode *inode, struct file *file)
++{
++	int ret = 0;
++
++	mutex_lock(&state_lock);
++	if (camera_exclusion == CAMERA_EXCLUSION_IDLE)
++		camera_exclusion = CAMERA_EXCLUSION_BROKER;
++	else
++		ret = -EBUSY;
++	mutex_unlock(&state_lock);
++
++	return ret;
++}
++
++static long camera_exclusion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	int ret = 0;
++
++	mutex_lock(&state_lock);
++	switch (cmd) {
++	case CAMERA_EXCLUSION_PENDING:
++		if (camera_exclusion == CAMERA_EXCLUSION_BROKER)
++			camera_exclusion = CAMERA_EXCLUSION_BROKER_PENDING;
++		else
++			ret = -EBUSY;
++		break;
++	case CAMERA_EXCLUSION_CLEAN:
++		if (camera_exclusion == CAMERA_EXCLUSION_BROKER_PENDING)
++			camera_exclusion = CAMERA_EXCLUSION_BROKER;
++		else
++			ret = -EINVAL;
++		break;
++	default:
++		ret = -ENOTTY;
++		break;
++	}
++	mutex_unlock(&state_lock);
++
++	return ret;
++}
++
++static int camera_exclusion_release(struct inode *inode, struct file *file)
++{
++	mutex_lock(&state_lock);
++	if (camera_exclusion == CAMERA_EXCLUSION_BROKER_PENDING)
++		camera_exclusion = CAMERA_EXCLUSION_BROKER_RETAINED;
++	else if (camera_exclusion == CAMERA_EXCLUSION_BROKER)
++		camera_exclusion = CAMERA_EXCLUSION_IDLE;
++	mutex_unlock(&state_lock);
++
++	return 0;
++}
++
++static const struct file_operations camera_exclusion_fops = {
++	.owner = THIS_MODULE,
++	.open = camera_exclusion_open,
++	.unlocked_ioctl = camera_exclusion_ioctl,
++	.compat_ioctl = camera_exclusion_ioctl,
++	.release = camera_exclusion_release,
++};
++
++static struct miscdevice camera_exclusion_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "cmf-camera-exclusion",
++	.fops = &camera_exclusion_fops,
++	.mode = 0600,
++};
++
++static int __init camera_exclusion_init(void)
++{
++	int ret = misc_register(&camera_exclusion_dev);
++
++	mutex_lock(&state_lock);
++	camera_exclusion_ready = !ret;
++	mutex_unlock(&state_lock);
++
++	return ret;
++}
++device_initcall(camera_exclusion_init);
++
++int mt6878_camera_rawa_acquire(void)
++{
++	int ret = 0;
++
++	mutex_lock(&state_lock);
++	if (!camera_exclusion_ready)
++		ret = -ENODEV;
++	else if (camera_exclusion != CAMERA_EXCLUSION_IDLE ||
++		 camera.dev || quarantined || READ_ONCE(camera_blocked))
++		ret = -EBUSY;
++	else {
++		camera_exclusion = CAMERA_EXCLUSION_RAWA;
++		get_task_struct(current);
++		rawa_claimant = current;
++	}
++	mutex_unlock(&state_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mt6878_camera_rawa_acquire);
++
++void mt6878_camera_rawa_release(void)
++{
++	struct task_struct *claimant = NULL;
++
++	mutex_lock(&state_lock);
++	if (camera_exclusion == CAMERA_EXCLUSION_RAWA && rawa_claimant == current &&
++	    !camera.dev && !quarantined) {
++		claimant = rawa_claimant;
++		rawa_claimant = NULL;
++		camera_exclusion = CAMERA_EXCLUSION_IDLE;
++	}
++	mutex_unlock(&state_lock);
++	if (claimant)
++		put_task_struct(claimant);
++}
++EXPORT_SYMBOL_GPL(mt6878_camera_rawa_release);
++
++static void camera_stop_work(struct work_struct *work)
++{
++	/* The lease stays pinned until the IRQ and this work are synchronized. */
++	camera.stop(camera.data);
++}
++
++static DECLARE_WORK(camera_stop, camera_stop_work);
++
++/* Preserve bank latches. The dedicated GIC line stays masked after a fault. */
++static void mask_bank_irq(void)
++{
++	lockdep_assert_held(&fault_lock);
++	if (!fault_irq_enabled)
++		return;
++
++	fault_irq_enabled = false;
++	disable_irq_nosync(fault_irq);
++}
++
++static void latch_runtime_fault(const struct bank_fault *f,
++				enum bank_fault_kind kind)
++{
++	lockdep_assert_held(&fault_lock);
++	if (kind == BANK_FAULT_NONE || camera_blocked)
++		return;
++
++	camera_blocked = true;
++	mask_bank_irq();
++	report_bank_fault(f, kind);
++	if (camera.dev && !camera.releasing &&
++	    (kind == BANK_FAULT_CAMERA || camera.armed))
++		schedule_work(&camera_stop);
++}
++
++static irqreturn_t bank_irq_handler(int irq, void *data)
++{
++	unsigned long flags;
++	struct bank_fault f;
++	enum bank_fault_kind kind;
++
++	spin_lock_irqsave(&fault_lock, flags);
++	f = read_fault();
++	kind = classify_fault(&f);
++	if (kind == BANK_FAULT_NONE) {
++		/* Dedicated level IRQ, but no trustworthy bank report. */
++		f.unstable = true;
++		kind = BANK_FAULT_UNKNOWN;
++	}
++	latch_runtime_fault(&f, kind);
++	spin_unlock_irqrestore(&fault_lock, flags);
++
++	return IRQ_HANDLED;
++}
++
++static int bank_probe(struct platform_device *pdev)
++{
++	struct resource *res;
++	int irq, ret;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res || res->start != BANK0_BASE || resource_size(res) != SZ_4K)
++		return -EINVAL;
++
++	if (!pdev->dev.pm_domain)
++		return -EPROBE_DEFER;
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(&pdev->dev, irq, bank_irq_handler, IRQF_NO_AUTOEN,
++			       dev_name(&pdev->dev), &pdev->dev);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "bank 0 IRQ unavailable\n");
++
++	pm_runtime_enable(&pdev->dev);
++	mutex_lock(&state_lock);
++	fault_irq = irq;
++	WRITE_ONCE(bank_dev, &pdev->dev);
++	mutex_unlock(&state_lock);
++
++	return 0;
++}
++
++static const struct of_device_id bank_of_match[] = {
++	{ .compatible = "nothing,cmf-mt6878-disp-iommu-bank0" },
++	{ }
++};
++
++static struct platform_driver bank_driver = {
++	.probe = bank_probe,
++	.driver = {
++		.name = "cmf-mt6878-disp-iommu-bank0",
++		.of_match_table = bank_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(bank_driver);
++
++static bool bank_live(void)
++{
++	return live_ttbr && readl(bank + REG_PT_BASE) == live_ttbr &&
++	       (readl(bank + REG_CTRL) & F_SYNC_INVLDT_EN);
++}
++
++static bool page_matches(unsigned long iova, phys_addr_t pa)
++{
++	unsigned long raw;
++
++	if (ops->iova_to_phys(ops, iova) != pa)
++		return false;
++
++	raw = smc(HYP_IOVA_TO_PHYS, lower_32_bits(iova), upper_32_bits(iova),
++		  HYP_TABLE);
++	if (!pa)
++		return raw == 0;
++
++	/* Type 2, 4 KiB leaf. The NS result is in the low word. */
++	return FIELD_GET(GENMASK(11, 8), raw) == 0xa &&
++	       (((u64)(raw & GENMASK(2, 0)) << 32) |
++		(raw & GENMASK(31, 12))) == pa && !(raw >> 32);
++}
++
++static bool extent_matches(unsigned long iova, phys_addr_t pa, size_t bytes)
++{
++	size_t offset;
++
++	for (offset = 0; offset < bytes; offset += SZ_4K)
++		if (!page_matches(iova + offset, pa ? pa + offset : 0))
++			return false;
++
++	return true;
++}
++
++static int camera_sync(size_t bytes)
++{
++	if (!bank_live())
++		return -EIO;
++
++	/* The coherent ARM_V7S PTE stores precede the GZ mirror update. */
++	wmb();
++	return sync_range(CAMERA_IOVA, bytes);
++}
++
++static bool remove_camera_range(unsigned long iova, size_t bytes)
++{
++	struct iommu_iotlb_gather gather = { .queued = true };
++	size_t offset;
++	bool short_unmap = false;
++
++	/* Remove only leaf PTEs. ARM_V7S keeps these walk tables allocated. */
++	for (offset = 0; offset < bytes; offset += SZ_4K) {
++		if (ops->unmap_pages(ops, iova + offset, SZ_4K, 1, &gather) != SZ_4K)
++			short_unmap = true;
++	}
++	return short_unmap;
++}
++
++static int remove_camera_pages(size_t bytes)
++{
++	bool short_unmap;
++	int ret;
++
++	if (!bytes)
++		return 0;
++	if (!bank_live())
++		return -EIO;
++
++	short_unmap = remove_camera_range(CAMERA_IOVA, bytes);
++	ret = camera_sync(bytes);
++	if (ret || short_unmap || !extent_matches(CAMERA_IOVA, 0, bytes))
++		return ret ? ret : -EIO;
++
++	return 0;
++}
++
++static int insert_camera_range(unsigned long iova, phys_addr_t phys,
++			       size_t bytes, size_t *installed, int prot)
++{
++	int ret;
++
++	*installed = 0;
++	while (*installed < bytes) {
++		size_t progress = 0;
++
++		ret = ops->map_pages(ops, iova + *installed,
++				     phys + *installed, SZ_4K, 1, prot,
++				     GFP_KERNEL, &progress);
++		if (progress != 0 && progress != SZ_4K)
++			return -EUCLEAN;
++		*installed += progress;
++		if (ret || !progress)
++			return ret ? ret : -EIO;
++	}
++
++	return 0;
++}
++
++static int insert_camera_pages(size_t bytes, size_t *installed)
++{
++	phys_addr_t phys = CAMERA_POOL_START + CAMERA_OFFSET;
++	int ret;
++
++	ret = insert_camera_range(CAMERA_IOVA, phys, bytes, installed, IOMMU_WRITE);
++	if (!ret)
++		ret = camera_sync(bytes);
++	if (ret)
++		return ret;
++
++	if (!extent_matches(CAMERA_IOVA, phys, bytes) ||
++	    !extent_matches(CAMERA_IOVA - CAMERA_GUARD_SIZE, 0, CAMERA_GUARD_SIZE) ||
++	    !extent_matches(CAMERA_IOVA + bytes, 0, CAMERA_GUARD_SIZE))
++		return -EIO;
++
++	return 0;
++}
++
++static bool camera_pair_guards(size_t b_bytes)
++{
++	return extent_matches(CAMERA_IOVA - CAMERA_GUARD_SIZE, 0, CAMERA_GUARD_SIZE) &&
++		extent_matches(CAMERA_IOVA + CAMERA_SLOT_BYTES, 0,
++			       CAMERA_SLOT_B_IOVA - CAMERA_IOVA - CAMERA_SLOT_BYTES) &&
++		extent_matches(CAMERA_SLOT_B_IOVA + b_bytes, 0, CAMERA_GUARD_SIZE);
++}
++
++static int insert_camera_pair(size_t installed[2], bool cq)
++{
++ size_t b_bytes = cq ? RAWA_CQ_BYTES : CAMERA_SLOT_BYTES;
++	int ret;
++
++	ret = insert_camera_range(CAMERA_IOVA, CAMERA_POOL_START + CAMERA_OFFSET,
++				  CAMERA_SLOT_BYTES, &installed[0], IOMMU_WRITE);
++	if (!ret)
++		ret = insert_camera_range(CAMERA_SLOT_B_IOVA, CAMERA_SLOT_B_PHYS,
++					  b_bytes, &installed[1], cq ? IOMMU_READ : IOMMU_WRITE);
++	if (!ret)
++		ret = camera_sync(CAMERA_PAIR_SPAN);
++	if (ret)
++		return ret;
++
++	if (!extent_matches(CAMERA_IOVA, CAMERA_POOL_START + CAMERA_OFFSET,
++			    CAMERA_SLOT_BYTES) ||
++	    !extent_matches(CAMERA_SLOT_B_IOVA, CAMERA_SLOT_B_PHYS, b_bytes) ||
++	    !camera_pair_guards(b_bytes))
++		return -EIO;
++	return 0;
++}
++
++static int insert_camera_stats(size_t *installed)
++{
++	int ret = insert_camera_range(RAWA_STATS_IOVA, RAWA_STATS_PHYS,
++				      RAWA_STATS_BYTES, installed, IOMMU_WRITE);
++
++	if (!ret)
++		ret = camera_sync(RAWA_STATS_SPAN);
++	if (ret)
++		return ret;
++	if (!extent_matches(RAWA_STATS_IOVA, RAWA_STATS_PHYS, RAWA_STATS_BYTES) ||
++	    !extent_matches(RAWA_STATS_IOVA - CAMERA_GUARD_SIZE, 0, CAMERA_GUARD_SIZE) ||
++	    !extent_matches(RAWA_STATS_IOVA + RAWA_STATS_BYTES, 0, CAMERA_GUARD_SIZE))
++		return -EIO;
++	return 0;
++}
++
++/* Removed before the pair: the pair's final check spans these IOVAs. */
++static int remove_camera_stats(size_t bytes)
++{
++	bool short_unmap;
++	int ret;
++
++	if (!bytes)
++		return 0;
++	if (!bank_live())
++		return -EIO;
++	short_unmap = remove_camera_range(RAWA_STATS_IOVA, bytes);
++	ret = camera_sync(RAWA_STATS_SPAN);
++	if (ret || short_unmap ||
++	    !extent_matches(RAWA_STATS_IOVA - CAMERA_GUARD_SIZE, 0,
++			    RAWA_STATS_BYTES + 2 * CAMERA_GUARD_SIZE))
++		return ret ? ret : -EIO;
++	return 0;
++}
++
++static int remove_camera_pair(size_t a_bytes, size_t b_bytes)
++{
++	bool short_unmap;
++	int ret;
++
++	if (!a_bytes && !b_bytes)
++		return 0;
++	if (!bank_live())
++		return -EIO;
++
++	short_unmap = remove_camera_range(CAMERA_IOVA, a_bytes);
++	short_unmap |= remove_camera_range(CAMERA_SLOT_B_IOVA, b_bytes);
++	ret = camera_sync(CAMERA_PAIR_SPAN);
++	if (ret || short_unmap ||
++	    !extent_matches(CAMERA_IOVA - CAMERA_GUARD_SIZE, 0,
++			    CAMERA_PAIR_SPAN + 2 * CAMERA_GUARD_SIZE))
++		return ret ? ret : -EIO;
++	return 0;
++}
++
++static bool camera_pool_matches(struct device_node *node)
++{
++	struct device_node *pool;
++	struct reserved_mem *rmem;
++	bool valid;
++
++	pool = of_parse_phandle(node, "memory-region", 0);
++	if (!pool)
++		return false;
++
++	rmem = of_reserved_mem_lookup(pool);
++	valid = rmem && rmem->base == CAMERA_POOL_START &&
++		rmem->size == CAMERA_POOL_SIZE &&
++		of_property_read_bool(pool, "no-map") &&
++		!of_property_read_bool(pool, "reusable");
++	of_node_put(pool);
++	return valid;
++}
++
++static bool camera_pool_owned(struct device *dev)
++{
++	struct resource res;
++
++	return of_device_is_compatible(dev->of_node, "nothing,cmf-mt6878-camsv-e") &&
++	       !of_address_to_resource(dev->of_node, 0, &res) &&
++	       res.start == CAMERA_CENTRAL_BASE && camera_pool_matches(dev->of_node);
++}
++
++static bool rawa_device_matches(struct device *dev, struct device *bank_power,
++				const struct rawa_port_desc *port)
++{
++	struct device_node *raw = dev->of_node, *node;
++	struct resource res;
++	u32 larb_id;
++	bool valid;
++
++	if (!of_device_is_compatible(raw, "nothing,cmf-mt6878-rawa") ||
++	    of_device_is_available(raw) ||
++	    of_address_to_resource(raw, 0, &res) ||
++	    res.start != RAWA_OUTER_BASE || resource_size(&res) != SZ_32K ||
++	    of_address_to_resource(raw, 1, &res) ||
++	    res.start != RAWA_INNER_BASE || resource_size(&res) != SZ_32K)
++		return false;
++
++	node = of_parse_phandle(raw, "mediatek,display-iommu-bank", 0);
++	valid = node && node == bank_power->of_node;
++	of_node_put(node);
++	if (!valid)
++		return false;
++
++	node = of_parse_phandle(raw, port->phandle, 0);
++	valid = node && !of_device_is_available(node) &&
++		of_device_is_compatible(node, "mediatek,mt6878-smi-larb") &&
++		!of_property_read_u32(node, "mediatek,larb-id", &larb_id) &&
++		larb_id == port->larb_id && !of_address_to_resource(node, 0, &res) &&
++		res.start == port->base && resource_size(&res) == SZ_4K;
++	of_node_put(node);
++	if (!valid)
++		return false;
++
++	/* The immutable Stage 104 description binds the shared reserved pool here. */
++	node = of_find_compatible_node(NULL, NULL, "nothing,cmf-mt6878-camsv-e");
++	valid = node && !of_address_to_resource(node, 0, &res) &&
++		res.start == CAMERA_CENTRAL_BASE && camera_pool_matches(node);
++	of_node_put(node);
++	return valid;
++}
++
++static void __iomem *rawa_port_get(const struct rawa_port_desc *port)
++{
++	void __iomem *larb;
++
++	if (!request_mem_region(port->base, SZ_4K, port->region))
++		return ERR_PTR(-EBUSY);
++	larb = ioremap(port->base, SZ_4K);
++	if (!larb) {
++		release_mem_region(port->base, SZ_4K);
++		return ERR_PTR(-ENOMEM);
++	}
++	return larb;
++}
++
++static void rawa_port_put(const struct rawa_port_desc *port, void __iomem *larb)
++{
++	if (!larb)
++		return;
++	iounmap(larb);
++	release_mem_region(port->base, SZ_4K);
++}
++
++static bool rawa_port_idle(void)
++{
++	unsigned int p = camera.rawa_port->index;
++
++	return !readl(camera.rawa_larb + LARB_PORT_OSTD(p)) &&
++	       !readl(camera.rawa_larb + LARB_PORT_INT_OSTD(p));
++}
++
++static u32 rawa_port_translated(void)
++{
++	return (camera.rawa_port_saved & ~RAWA_BANK_SEL) | F_MMU_EN;
++}
++
++static int rawa_port_arm(void)
++{
++	void __iomem *reg = camera.rawa_larb + LARB_NONSEC_CON(camera.rawa_port->index);
++	u32 saved = readl(reg);
++
++	/* The known route stays intact. Refuse an unexplained fabric route. */
++	if ((saved & RAWA_PATH_SEL) || !rawa_port_idle())
++		return -EBUSY;
++	camera.rawa_port_saved = saved;
++	camera.rawa_port_written = true;
++	writel(rawa_port_translated(), reg);
++	return readl(reg) == rawa_port_translated() ? 0 : -EIO;
++}
++
++static int rawa_port_restore(void)
++{
++	void __iomem *reg = camera.rawa_larb + LARB_NONSEC_CON(camera.rawa_port->index);
++
++	if (!camera.rawa_port_written)
++		return 0;
++	if (readl(reg) != rawa_port_translated() || !rawa_port_idle())
++		return -EIO;
++	writel(camera.rawa_port_saved, reg);
++	return readl(reg) == camera.rawa_port_saved ? 0 : -EIO;
++}
++
++static bool camera_fault_pending(void)
++{
++	struct bank_fault f = read_fault();
++
++	latch_runtime_fault(&f, classify_fault(&f));
++	return camera_blocked;
++}
++
++/* A single translation lease keeps both the carveout and bank power held. */
++static bool rawa_cqi_idle(void)
++{
++	unsigned int p = rawa_cqi.index;
++
++	return !readl(camera.cqi_larb + LARB_PORT_OSTD(p)) &&
++	       !readl(camera.cqi_larb + LARB_PORT_INT_OSTD(p));
++}
++
++static u32 rawa_cqi_translated(void)
++{
++	return (camera.cqi_saved & ~RAWA_BANK_SEL) | F_MMU_EN;
++}
++
++static int rawa_cqi_arm(void)
++{
++	void __iomem *reg = camera.cqi_larb + LARB_NONSEC_CON(rawa_cqi.index);
++	u32 saved = readl(reg);
++
++	/* The known route stays intact. Refuse an unexplained fabric route. */
++	if ((saved & RAWA_PATH_SEL) || !rawa_cqi_idle())
++		return -EBUSY;
++	camera.cqi_saved = saved;
++	camera.cqi_written = true;
++	writel(rawa_cqi_translated(), reg);
++	return readl(reg) == rawa_cqi_translated() ? 0 : -EIO;
++}
++
++static bool rawa_stats_port_idle(unsigned int p)
++{
++	return !readl(camera.cqi_larb + LARB_PORT_OSTD(p)) &&
++	       !readl(camera.cqi_larb + LARB_PORT_INT_OSTD(p));
++}
++
++static bool rawa_stats_idle(void)
++{
++	unsigned long ports = RAWA_STATS_PORTS;
++	unsigned int p;
++
++	for_each_set_bit(p, &ports, 16)
++		if (!rawa_stats_port_idle(p))
++			return false;
++	return true;
++}
++
++static u32 rawa_stats_translated(unsigned int p)
++{
++	return (camera.stats_saved[p] & ~RAWA_BANK_SEL) | F_MMU_EN;
++}
++
++/* Check every port before writing any; then translate each with readback. */
++static int rawa_stats_arm(void)
++{
++	unsigned long ports = RAWA_STATS_PORTS;
++	unsigned int p;
++
++	for_each_set_bit(p, &ports, 16) {
++		u32 saved = readl(camera.cqi_larb + LARB_NONSEC_CON(p));
++
++		if ((saved & RAWA_PATH_SEL) || !rawa_stats_port_idle(p))
++			return -EBUSY;
++		camera.stats_saved[p] = saved;
++	}
++	for_each_set_bit(p, &ports, 16) {
++		void __iomem *reg = camera.cqi_larb + LARB_NONSEC_CON(p);
++
++		camera.stats_written |= BIT(p);
++		writel(rawa_stats_translated(p), reg);
++		if (readl(reg) != rawa_stats_translated(p))
++			return -EIO;
++	}
++	return 0;
++}
++
++static int rawa_stats_restore(void)
++{
++	unsigned long ports = camera.stats_written;
++	unsigned int p;
++
++	for_each_set_bit(p, &ports, 16)
++		if (readl(camera.cqi_larb + LARB_NONSEC_CON(p)) != rawa_stats_translated(p) ||
++		    !rawa_stats_port_idle(p))
++			return -EIO;
++	for_each_set_bit(p, &ports, 16) {
++		void __iomem *reg = camera.cqi_larb + LARB_NONSEC_CON(p);
++
++		writel(camera.stats_saved[p], reg);
++		if (readl(reg) != camera.stats_saved[p])
++			return -EIO;
++		camera.stats_written &= ~BIT(p);
++	}
++	return 0;
++}
++
++static int rawa_cqi_restore(void)
++{
++	void __iomem *reg = camera.cqi_larb + LARB_NONSEC_CON(rawa_cqi.index);
++
++	if (!camera.cqi_written)
++		return 0;
++	if (readl(reg) != rawa_cqi_translated() || !rawa_cqi_idle())
++		return -EIO;
++	writel(camera.cqi_saved, reg);
++	return readl(reg) == camera.cqi_saved ? 0 : -EIO;
++}
++
++static int camera_map(struct device *dev, struct module *owner,
++		      void (*stop)(void *data), void *data,
++		      size_t bytes, bool paired, const struct rawa_port_desc *rawa,
++		      u64 *cookie, dma_addr_t *iova)
++{
++	struct device *bank_power = READ_ONCE(bank_dev);
++	void __iomem *rawa_larb = NULL, *cqi_larb = NULL;
++ bool stats = rawa == &rawa_yuvo_stats;
++ bool cq = rawa == &rawa_yuvo_cq || stats;
++	unsigned long flags;
++	size_t installed[3] = {};
++	bool keep_power = false;
++	int ret, rollback_ret;
++
++	if (!bank_power || !mt6878_disp_iommu_attached())
++		return -EAGAIN;
++	if (!dev || !stop || !cookie || !iova || !bytes ||
++	    bytes > CAMERA_MAX_SIZE || !IS_ALIGNED(bytes, SZ_4K))
++		return -EINVAL;
++	if (rawa ? (!rawa_device_matches(dev, bank_power, rawa) ||
++     (cq && !rawa_device_matches(dev, bank_power, &rawa_cqi))) : !camera_pool_owned(dev))
++		return -EINVAL;
++
++	ret = pm_runtime_resume_and_get(bank_power);
++	if (ret < 0)
++		return ret;
++
++	mutex_lock(&state_lock);
++	if (rawa) {
++		if (camera_exclusion != CAMERA_EXCLUSION_RAWA || rawa_claimant != current) {
++			ret = -EPERM;
++			goto out;
++		}
++	} else if (camera_exclusion == CAMERA_EXCLUSION_RAWA ||
++		   camera_exclusion == CAMERA_EXCLUSION_BROKER_RETAINED) {
++		ret = -EBUSY;
++		goto out;
++	}
++	if (quarantined || !bank_live()) {
++		ret = -EIO;
++		goto out;
++	}
++	if (camera.dev) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	spin_lock_irqsave(&fault_lock, flags);
++	ret = camera_fault_pending() ? -EIO : 0;
++	spin_unlock_irqrestore(&fault_lock, flags);
++	if (ret)
++		goto out;
++
++	if (!window_checked) {
++		if ((pool_base < CAMERA_WINDOW_END &&
++		     pool_base + pool_size > CAMERA_WINDOW_START) ||
++		    !extent_matches(CAMERA_WINDOW_START, 0,
++				    CAMERA_WINDOW_END - CAMERA_WINDOW_START)) {
++			ret = -EBUSY;
++			goto out;
++		}
++		window_checked = true;
++	}
++	if (!extent_matches(CAMERA_IOVA - CAMERA_GUARD_SIZE, 0,
++			    (paired ? (stats ? RAWA_STATS_SPAN : CAMERA_PAIR_SPAN) : bytes) +
++			    2 * CAMERA_GUARD_SIZE)) {
++		ret = -EBUSY;
++		goto out;
++	}
++	if (rawa) {
++		rawa_larb = rawa_port_get(rawa);
++		if (IS_ERR(rawa_larb)) {
++			ret = PTR_ERR(rawa_larb);
++			rawa_larb = NULL;
++			goto out;
++		}
++	}
++	if (cq) {
++  cqi_larb = rawa_port_get(&rawa_cqi);
++  if (IS_ERR(cqi_larb)) { ret = PTR_ERR(cqi_larb); cqi_larb = NULL; goto out; }
++ }
++ if (!try_module_get(owner)) {
++		ret = -ENODEV;
++		goto out;
++	}
++
++	ret = paired ? insert_camera_pair(installed, cq) : insert_camera_pages(bytes, &installed[0]);
++	if (!ret && stats)
++		ret = insert_camera_stats(&installed[2]);
++	if (ret)
++		goto rollback;
++
++	spin_lock_irqsave(&fault_lock, flags);
++	if (camera_fault_pending()) {
++		spin_unlock_irqrestore(&fault_lock, flags);
++		ret = -EIO;
++		goto rollback;
++	}
++
++	/* Enable fault sources without clearing latches or changing routes. */
++	camera.int_control0 = readl(bank + REG_INT_CONTROL0) & ~F_INT_CLEAR;
++	camera.int_main = readl(bank + REG_INT_MAIN);
++	writel(camera.int_control0 | L2_FAULTS, bank + REG_INT_CONTROL0);
++	writel(camera.int_main | GENMASK(13, 0), bank + REG_INT_MAIN);
++	if ((readl(bank + REG_INT_MAIN) & F_TF) != F_TF) {
++		writel(camera.int_main, bank + REG_INT_MAIN);
++		writel(camera.int_control0, bank + REG_INT_CONTROL0);
++		ret = -EIO;
++		if (rawa && (readl(bank + REG_INT_MAIN) != camera.int_main ||
++			     readl(bank + REG_INT_CONTROL0) != camera.int_control0))
++			ret = -EUCLEAN;
++		spin_unlock_irqrestore(&fault_lock, flags);
++		goto rollback;
++	}
++	camera.dev = get_device(dev);
++	camera.owner = owner;
++	camera.stop = stop;
++	camera.data = data;
++	camera.bytes = bytes;
++	camera.paired = paired;
++ camera.cq = cq;
++ camera.stats = stats;
++ camera.cqi_larb = cqi_larb;
++	camera.rawa_larb = rawa_larb;
++	camera.rawa_port = rawa;
++	if (!++next_cookie)
++		++next_cookie;
++	camera.cookie = next_cookie;
++	fault_irq_enabled = true;
++	spin_unlock_irqrestore(&fault_lock, flags);
++	enable_irq(fault_irq);
++
++	*cookie = camera.cookie;
++	iova[0] = CAMERA_IOVA;
++	if (paired)
++		iova[1] = CAMERA_SLOT_B_IOVA;
++	if (stats)
++		iova[2] = RAWA_STATS_IOVA;
++	mutex_unlock(&state_lock);
++	return 0;
++
++rollback:
++	rollback_ret = remove_camera_stats(installed[2]);
++	rollback_ret = rollback_ret ?: (paired ? remove_camera_pair(installed[0], installed[1]) :
++				remove_camera_pages(installed[0]));
++	if (ret == -EUCLEAN || rollback_ret) {
++		quarantined = true;
++		keep_power = true;
++		pr_err("cmf-dispiommu: camera map rollback uncertain; keeping pool and bank pinned\n");
++		if (rawa) {
++			/* No cookie was issued and no stop callback can be called. */
++			spin_lock_irqsave(&fault_lock, flags);
++			camera.releasing = true;
++			camera.dev = get_device(dev);
++			camera.owner = owner;
++			camera.rawa_larb = rawa_larb;
++   camera.cq = cq; camera.stats = stats; camera.cqi_larb = cqi_larb; cqi_larb = NULL;
++			camera.rawa_port = rawa;
++			spin_unlock_irqrestore(&fault_lock, flags);
++			rawa_larb = NULL;
++			ret = -EUCLEAN;
++			goto out;
++		}
++	}
++	module_put(owner);
++out:
++ rawa_port_put(&rawa_cqi, cqi_larb);
++	if (rawa)
++		rawa_port_put(rawa, rawa_larb);
++	mutex_unlock(&state_lock);
++	/* Exactly one failed transaction retains a power hold on quarantine. */
++	if (!keep_power)
++		pm_runtime_put(bank_power);
++	return ret;
++}
++int mt6878_disp_iommu_camera_map(struct device *dev, struct module *owner,
++			       void (*stop)(void *data), void *data,
++			       size_t bytes, u64 *cookie, dma_addr_t *iova)
++{
++	return camera_map(dev, owner, stop, data, bytes, false, NULL, cookie, iova);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_camera_map);
++
++int mt6878_disp_iommu_camera_map_slots(struct device *dev, struct module *owner,
++				     void (*stop)(void *data), void *data,
++				     u64 *cookie, dma_addr_t iova[2])
++{
++	return camera_map(dev, owner, stop, data, CAMERA_SLOT_BYTES, true, NULL,
++			  cookie, iova);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_camera_map_slots);
++
++int mt6878_disp_iommu_rawa_map(struct device *dev, struct module *owner,
++			     unsigned int port, void (*stop)(void *data), void *data,
++			     u64 *cookie, dma_addr_t *iova)
++{
++	const struct rawa_port_desc *desc;
++
++	if (port == MT6878_RAWA_PORT_IMGO)
++		desc = &rawa_imgo;
++	else if (port == MT6878_RAWA_PORT_YUVO)
++		desc = &rawa_yuvo;
++	else
++		return -EINVAL;
++	if (!owner)
++		return -EINVAL;
++
++	return camera_map(dev, owner, stop, data, CAMERA_SLOT_BYTES, false, desc,
++			  cookie, iova);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_rawa_map);
++
++/* Caller holds RAWA and both LARB clocks; one cookie pins both extents. */
++int mt6878_disp_iommu_rawa_cq_map(struct device *dev, struct module *owner,
++ void (*stop)(void *), void *data, u64 *cookie, dma_addr_t iova[2])
++{
++ return camera_map(dev, owner, stop, data, CAMERA_SLOT_BYTES, true,
++                   &rawa_yuvo_cq, cookie, iova);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_rawa_cq_map);
++
++/* Am33: the CQ pair plus the statistics extent and translated LARB16 ports. */
++int mt6878_disp_iommu_rawa_stats_map(struct device *dev, struct module *owner,
++ void (*stop)(void *), void *data, u64 *cookie, dma_addr_t iova[3])
++{
++ return camera_map(dev, owner, stop, data, CAMERA_SLOT_BYTES, true,
++                   &rawa_yuvo_stats, cookie, iova);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_rawa_stats_map);
++
++static int camera_arm_writer(struct device *dev, u64 cookie, bool rearm,
++			     int (*arm)(void *data), void *data)
++{
++	unsigned long flags;
++	int ret = -ESTALE;
++
++	if (!arm)
++		return -EINVAL;
++
++	mutex_lock(&state_lock);
++	if (!camera.dev || camera.dev != dev || camera.cookie != cookie ||
++	    camera.releasing)
++		goto out;
++
++	spin_lock_irqsave(&fault_lock, flags);
++	if (quarantined || !bank_live() || camera_fault_pending())
++		ret = -EIO;
++	else if (rearm && (!camera.paired || !camera.armed || camera.cq))
++		ret = -EINVAL;
++	else if (!rearm && camera.armed)
++		ret = -EBUSY;
++	else {
++		/* A failed arm callback may already have touched registers. */
++		camera.armed = true;
++		ret = camera.rawa_larb ? rawa_port_arm() : 0;
++  if (!ret && camera.cq) ret = rawa_cqi_arm();
++  if (!ret && camera.stats) ret = rawa_stats_arm();
++		if (!ret)
++			ret = arm(data);
++	}
++	if (ret && camera.rawa_larb && !rearm)
++		quarantined = true;
++	spin_unlock_irqrestore(&fault_lock, flags);
++out:
++	mutex_unlock(&state_lock);
++	return ret;
++}
++int mt6878_disp_iommu_camera_arm(struct device *dev, u64 cookie,
++                               int (*arm)(void *data), void *data)
++{
++	return camera_arm_writer(dev, cookie, false, arm, data);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_camera_arm);
++
++int mt6878_disp_iommu_camera_rearm_slots(struct device *dev, u64 cookie,
++                                       bool drained, int (*arm)(void *data),
++                                       void *data)
++{
++	if (!drained)
++		return -EBUSY;
++	return camera_arm_writer(dev, cookie, true, arm, data);
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_camera_rearm_slots);
++
++int mt6878_disp_iommu_camera_unmap(struct device *dev, u64 cookie, bool drained)
++{
++	struct device *power = READ_ONCE(bank_dev);
++	const struct rawa_port_desc *rawa_port;
++	void __iomem *rawa_larb, *cqi_larb;
++	struct module *owner;
++	unsigned long flags;
++	int ret = -ESTALE;
++
++	mutex_lock(&state_lock);
++	if (!camera.dev || camera.dev != dev || camera.cookie != cookie ||
++	    camera.releasing)
++		goto out;
++	if (quarantined || (camera.armed && !drained) || !bank_live() ||
++	    (camera.rawa_larb && (!drained || !rawa_port_idle())) ||
++     (camera.cq && (!drained || !rawa_cqi_idle())) ||
++     (camera.stats && !rawa_stats_idle())) {
++		quarantined = true;
++		ret = -EBUSY;
++		goto out;
++	}
++
++	spin_lock_irqsave(&fault_lock, flags);
++	if (camera.rawa_larb && camera_fault_pending()) {
++		spin_unlock_irqrestore(&fault_lock, flags);
++		ret = -EIO;
++		goto quarantine;
++	}
++	camera.releasing = true;
++	camera_fault_pending();
++	mask_bank_irq();
++	spin_unlock_irqrestore(&fault_lock, flags);
++	mutex_unlock(&state_lock);
++
++	synchronize_irq(fault_irq);
++	flush_work(&camera_stop);
++
++	mutex_lock(&state_lock);
++	if (!bank_live()) {
++		ret = -EIO;
++		goto quarantine;
++	}
++	if (camera.paired || camera.rawa_larb) {
++		/* An IRQ may have arrived between the driver's drain and unmap. */
++		spin_lock_irqsave(&fault_lock, flags);
++		ret = camera_fault_pending() ? -EIO : 0;
++		spin_unlock_irqrestore(&fault_lock, flags);
++		if (ret)
++			goto quarantine;
++	}
++	writel(camera.int_main, bank + REG_INT_MAIN);
++	writel(camera.int_control0, bank + REG_INT_CONTROL0);
++	ret = camera.stats ? remove_camera_stats(RAWA_STATS_BYTES) : 0;
++	ret = ret ?: (camera.paired ? remove_camera_pair(CAMERA_SLOT_BYTES, camera.cq ? RAWA_CQ_BYTES : CAMERA_SLOT_BYTES) :
++			      remove_camera_pages(camera.bytes));
++	if (ret)
++		goto quarantine;
++	if (!camera.paired && !extent_matches(CAMERA_IOVA - CAMERA_GUARD_SIZE, 0,
++					      camera.bytes + 2 * CAMERA_GUARD_SIZE)) {
++		ret = -EIO;
++		goto quarantine;
++	}
++
++	spin_lock_irqsave(&fault_lock, flags);
++	if (camera_fault_pending() && (camera.paired || camera.rawa_larb)) {
++		spin_unlock_irqrestore(&fault_lock, flags);
++		ret = -EIO;
++		goto quarantine;
++	}
++	rawa_larb = camera.rawa_larb;
++	rawa_port = camera.rawa_port;
++	if (rawa_larb) {
++		ret = camera.cq ? rawa_cqi_restore() : 0;
++  ret = ret ?: (camera.stats ? rawa_stats_restore() : 0);
++  ret = ret ?: rawa_port_restore();
++		if (ret || camera_fault_pending()) {
++			spin_unlock_irqrestore(&fault_lock, flags);
++			ret = -EIO;
++			goto quarantine;
++		}
++	}
++	cqi_larb = camera.cqi_larb;
++ owner = camera.owner;
++	camera = (struct camera_lease) {};
++	spin_unlock_irqrestore(&fault_lock, flags);
++	mutex_unlock(&state_lock);
++	put_device(dev);
++	module_put(owner);
++	if (rawa_larb)
++		rawa_port_put(rawa_port, rawa_larb);
++ rawa_port_put(&rawa_cqi, cqi_larb);
++	pm_runtime_put(power);
++	return 0;
++
++quarantine:
++	quarantined = true;
++	pr_err("cmf-dispiommu: camera unmap uncertain; keeping lease and bank pinned\n");
++out:
++	mutex_unlock(&state_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mt6878_disp_iommu_camera_unmap);
++
++/*
++ * Stage 105 F1b: take the scanout pool from the live DT so a resized
++ * native-scanout node needs no kernel change. The module parameters stay
++ * the fallback when the node is absent or unusable.
++ */
++static void pool_from_dt(void)
++{
++	struct device_node *np;
++	struct reserved_mem *rmem;
++
++	np = of_find_node_by_path("/reserved-memory/native-scanout");
++	if (!np)
++		return;
++	rmem = of_reserved_mem_lookup(np);
++	if (rmem && rmem->size && of_property_read_bool(np, "no-map") &&
++	    !of_property_read_bool(np, "reusable")) {
++		pool_base = rmem->base;
++		pool_size = rmem->size;
++		pr_info("cmf-dispiommu: native-scanout pool %#lx + %#lx from DT\n",
++			pool_base, pool_size);
++	}
++	of_node_put(np);
++}
++
+ static const char *run(struct device *dev)
+ {
+ 	struct io_pgtable_cfg pcfg = {
+@@ -235,6 +1589,7 @@ static const char *run(struct device *dev)
+ 	if (readl(cfg + MMINFRA_CG0_STA) & CG_GCE_D)
+ 		return "SKIP: GCE-D core clock gated";
+ 	snapshot("before");
++	pool_from_dt();
+ 	addr = readl(ovl + OVL_L0_ADDR);
+ 	pitch = readl(ovl + OVL_L0_PITCH) & 0xffff;
+ 	if (pool_base + pool_size > SZ_4G || (pool_base | pool_size) & (SZ_4K - 1) ||
+@@ -242,7 +1597,7 @@ static const char *run(struct device *dev)
+ 		return "SKIP: scanout address outside the framebuffer pool";
+ 	if (readl(bank + REG_PT_BASE) != FW_PT_BASE)
+ 		return "SKIP: bank 0 not on the firmware table";
+-	if (faults() || (readl(larb + LARB_NONSEC_CON(RDMA0_PORT)) & F_MMU_EN) ||
++	if (attach_fault() || (readl(larb + LARB_NONSEC_CON(RDMA0_PORT)) & F_MMU_EN) ||
+ 	    (readl(bank + REG_INVALIDATE) & (F_ALL_INVLD | F_INV_RANGE)))
+ 		return "SKIP: bank 0 fault, busy invalidate or RDMA0 already translated";
+ 	if (readl(gce + T29_ENABLE))
+@@ -289,7 +1644,7 @@ static const char *run(struct device *dev)
+ 	writel(pcfg.arm_v7s_cfg.ttbr, bank + REG_PT_BASE);	/* the only PT_BASE write */
+ 	live = readl(bank + REG_PT_BASE);
+ 	ret = live ? sync_range(pool_base, pool_size) : -EIO;
+-	if (!ret && !faults() &&
++	if (!ret && !attach_fault() &&
+ 	    ns_lookup(pool_base) == pool_base &&
+ 	    ns_lookup(addr & ~0xfffU) == (addr & ~0xfffU) &&
+ 	    ns_lookup(pool_base + pool_size - SZ_4K) == pool_base + pool_size - SZ_4K)
+@@ -308,15 +1663,17 @@ static const char *run(struct device *dev)
+ 
+ 	/* E. Watch for faults. */
+ 	for (i = 0; i < watch_ms; i += 50) {
+-		if (faults()) {
++		if (attach_fault()) {
+ 			set_port(false);
+ 			snapshot("fault");
+ 			return "FAIL: bank 0 fault; RDMA0 returned to bypass (screen black until reboot)";
+ 		}
+ 		msleep(50);
+ 	}
++	attach_fault();
+ 	snapshot("final");
+-	attached = true;
++	live_ttbr = live;
++	WRITE_ONCE(attached, true);
+ 	return "PASS: RDMA0 translated through bank 0";
+ }
+ 
+@@ -324,7 +1681,6 @@ static bool enable = true;
+ module_param(enable, bool, 0444);
+ MODULE_PARM_DESC(enable, "Switch native scanout to translated (bank 0) after the first CRTC enable");
+ 
+-static DEFINE_MUTEX(state_lock);
+ static unsigned long attach_once;
+ 
+ static void attach_work_fn(struct work_struct *work)
+@@ -379,6 +1735,9 @@ EXPORT_SYMBOL_GPL(mt6878_disp_iommu_attached);
+  */
+ int mt6878_disp_iommu_reapply(void)
+ {
++	struct bank_fault f;
++	enum bank_fault_kind kind;
++	unsigned long flags;
+ 	unsigned long dispva;
+ 	s64 us, us_trig = -1;
+ 	bool triggered = false;
+@@ -408,9 +1767,17 @@ int mt6878_disp_iommu_reapply(void)
+ 		set_port(true);
+ 	else
+ 		ret = -ETIMEDOUT;
++	spin_lock_irqsave(&fault_lock, flags);
++	f = read_fault();
++	kind = classify_fault(&f);
++	if (camera_blocked && kind != BANK_FAULT_NONE)
++		report_bank_fault(&f, kind);
++	else
++		latch_runtime_fault(&f, kind);
++	spin_unlock_irqrestore(&fault_lock, flags);
+ 	pr_info("cmf-dispiommu: reapply DISP_VA a0=%#lx end %lld us, trigger=%d %lld us, port2=%#x faults=%d ret=%d\n",
+ 		dispva, us, triggered, us_trig, readl(larb + LARB_NONSEC_CON(RDMA0_PORT)),
+-		faults(), ret);
++		kind != BANK_FAULT_NONE, ret);
+ out:
+ 	mutex_unlock(&state_lock);
+ 	if (ret)
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index a4ddac611..4a6784477 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -747,15 +747,37 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
+ 	return scpsys_hwv_power_off_internal(pd);
+ }
+ 
++static bool scpsys_is_mt6878_rawa(struct scpsys_domain *pd)
++{
++	return pd->data == &mt6878_camera_domains[MT6878_POWER_DOMAIN_CAM_RAWA];
++}
++
+ static int scpsys_ctl_pwrseq_on(struct scpsys_domain *pd)
+ {
+ 	struct scpsys *scpsys = pd->scpsys;
+ 	bool do_rtff_nrestore, tmp;
+ 	int ret;
+ 
+-	/* subsys power on */
+-	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+-	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
++	/* CAM_SUBA uses the vendor split-ack sequence. */
++	if (scpsys_is_mt6878_rawa(pd)) {
++		u32 val;
++
++		ret = regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
++		if (ret)
++			return ret;
++		ret = regmap_read_poll_timeout(scpsys->base, pd->data->ctl_offs,
++					       val, val & pd->data->sta_mask,
++					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++		if (ret)
++			return ret;
++		udelay(50);
++		ret = regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
++		if (ret)
++			return ret;
++	} else {
++		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
++		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
++	}
+ 
+ 	/* wait until PWR_ACK = 1 */
+ 	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp, MTK_POLL_DELAY_US,
+@@ -1797,6 +1819,10 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
+ 		if (ret)
+ 			goto err_put_subsys_clocks;
+ 		scpsys_display_install_guards(pd);
++	} else if (scpsys_is_mt6878_rawa(pd)) {
++		ret = pm_genpd_init(&pd->genpd, NULL, true);
++		if (ret)
++			goto err_put_subsys_clocks;
+ 	} else if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF)) {
+ 		pm_genpd_init(&pd->genpd, NULL, true);
+ 	} else {
+@@ -1842,6 +1868,17 @@ static int scpsys_add_subdomain(struct scpsys *scpsys, struct device_node *paren
+ 		parent_pd = scpsys->pd_data.domains[id];
+ 
+ 		child_pd = scpsys_add_one_domain(scpsys, child);
++		if (scpsys->soc_data == &mt6878_camera_scpsys_data && IS_ERR(child_pd)) {
++			u32 child_id;
++
++			if (id == MT6878_POWER_DOMAIN_CAM_MAIN &&
++			    !of_property_read_u32(child, "reg", &child_id) &&
++			    child_id == MT6878_POWER_DOMAIN_CAM_RAWA) {
++				dev_warn(scpsys->dev, "%pOF: RAW A unavailable: %ld\n",
++					 child, PTR_ERR(child_pd));
++				continue;
++			}
++		}
+ 		if (IS_ERR(child_pd)) {
+ 			ret = PTR_ERR(child_pd);
+ 			dev_err_probe(scpsys->dev, ret, "%pOF: failed to get child domain id\n",
+diff --git a/include/dt-bindings/clock/mediatek,mt6878-clock.h b/include/dt-bindings/clock/mediatek,mt6878-clock.h
+index a4c24e70f..8ed746766 100644
+--- a/include/dt-bindings/clock/mediatek,mt6878-clock.h
++++ b/include/dt-bindings/clock/mediatek,mt6878-clock.h
+@@ -647,6 +647,14 @@
+ #define CLK_CAM_MAIN_CAMSV_E_CON_1			18
+ #define CLK_CAM_MAIN_CAMSV_CON_1			19
+ #define CLK_CAM_M_NR_CLK				20
++/* CP3 appends gate banks to the existing managed camera clock supplier. */
++#define CLK_CAM_MAIN_RAWA_LARBX				20
++#define CLK_CAM_MAIN_RAWA_CAM				21
++#define CLK_CAM_MAIN_RAWA_CAMTG				22
++#define CLK_CAM_MAIN_RAWA_RAW2MM_GALS			23
++#define CLK_CAM_MAIN_RAWA_YUV2RAW2MM_GALS		24
++#define CLK_CAM_MAIN_YUVA_LARBX				25
++#define CLK_CAM_MAIN_STAGE104_NR_CLK			26
+ 
+ /* CAMSYS_RAWA */
+ #define CLK_CAM_RA_LARBX				0
+diff --git a/include/dt-bindings/power/mediatek,mt6878-power.h b/include/dt-bindings/power/mediatek,mt6878-power.h
+index ce9d2b261..faf93e9cc 100644
+--- a/include/dt-bindings/power/mediatek,mt6878-power.h
++++ b/include/dt-bindings/power/mediatek,mt6878-power.h
+@@ -9,5 +9,6 @@
+ #define MT6878_POWER_DOMAIN_CSI_RX 3
+ #define MT6878_POWER_DOMAIN_CAM_VCORE 10
+ #define MT6878_POWER_DOMAIN_CAM_MAIN 13
++#define MT6878_POWER_DOMAIN_CAM_RAWA 14
+ 
+ #endif
+diff --git a/include/linux/soc/mediatek/mt6878-disp-iommu.h b/include/linux/soc/mediatek/mt6878-disp-iommu.h
+index 4c80c34ba..68447d404 100644
+--- a/include/linux/soc/mediatek/mt6878-disp-iommu.h
++++ b/include/linux/soc/mediatek/mt6878-disp-iommu.h
+@@ -15,4 +15,45 @@ static inline bool mt6878_disp_iommu_attached(void) { return false; }
+ static inline int mt6878_disp_iommu_reapply(void) { return 0; }
+ #endif
+ 
++int mt6878_camera_rawa_acquire(void);
++void mt6878_camera_rawa_release(void);
++
++struct device;
++struct module;
++
++/* RAW A writer ports for mt6878_disp_iommu_rawa_map(). */
++#define MT6878_RAWA_PORT_IMGO	0
++#define MT6878_RAWA_PORT_YUVO	1
++
++/*
++ * The caller owns camera power and the pinned carveout lease until unmap.
++ * stop runs from workqueue context. It must stop the writer locally without
++ * reentering this API or releasing callback data. The arm callback runs
++ * with IRQs disabled and may only perform the final bounded MMIO sequence.
++ * Only report drained after the writer and its port monitors are idle.
++ */
++int mt6878_disp_iommu_camera_map(struct device *dev, struct module *owner,
++				 void (*stop)(void *data), void *data,
++				 size_t bytes, u64 *cookie, dma_addr_t *iova);
++int mt6878_disp_iommu_camera_map_slots(struct device *dev, struct module *owner,
++				       void (*stop)(void *data), void *data,
++				       u64 *cookie, dma_addr_t iova[2]);
++int mt6878_disp_iommu_rawa_map(struct device *dev, struct module *owner,
++			       unsigned int port, void (*stop)(void *data),
++			       void *data, u64 *cookie, dma_addr_t *iova);
++/* RAW A command-queue pair (iova[0..1]). */
++int mt6878_disp_iommu_rawa_cq_map(struct device *dev, struct module *owner,
++				  void (*stop)(void *data), void *data,
++				  u64 *cookie, dma_addr_t iova[2]);
++/* Command-queue pair plus the RAW A statistics extent (iova[2]). */
++int mt6878_disp_iommu_rawa_stats_map(struct device *dev, struct module *owner,
++				     void (*stop)(void *data), void *data,
++				     u64 *cookie, dma_addr_t iova[3]);
++int mt6878_disp_iommu_camera_arm(struct device *dev, u64 cookie,
++				 int (*arm)(void *data), void *data);
++int mt6878_disp_iommu_camera_rearm_slots(struct device *dev, u64 cookie,
++					 bool drained, int (*arm)(void *data),
++					 void *data);
++int mt6878_disp_iommu_camera_unmap(struct device *dev, u64 cookie, bool drained);
++
+ #endif
+-- 
+2.43.0
+
