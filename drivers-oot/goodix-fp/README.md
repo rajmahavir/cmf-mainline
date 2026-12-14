@@ -48,6 +48,7 @@ On the Mac:
 ```
 scripts/build-kernel.sh ~/cmf-build            # from this branch
 # build boot.img as in docs/guide/03-boot-image.md, keep the old one
+sha256sum ~/cmf-build/boot.img                 # note it; keep the last image that booted and its hash
 fastboot getvar current-slot                   # a
 fastboot getvar is-userspace                   # no
 fastboot flash boot_a ~/cmf-build/boot.img && fastboot reboot
@@ -67,7 +68,7 @@ interrupt all work. Its log is `/var/log/cmf-fp-m2.log`.
 
 Rollback: `sudo rmmod cmf_goodix_fp` undoes the driver. If the new image does
 not boot, get to fastboot (hold Power about 10 s, then Volume Up + Power) and flash the previous
-`boot.img` to `boot_a` with the same commands, as in
+`boot.img` to `boot_a` with the same commands (check its SHA-256 first), as in
 `docs/guide/07-recovery.md`.
 
 ## Next milestones
