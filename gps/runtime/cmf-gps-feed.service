@@ -1,0 +1,16 @@
+[Unit]
+Description=CMF GNSS NMEA feed for GPSD
+Before=gpsd.service
+[Service]
+Type=notify
+User=gpsd
+Group=dialout
+RuntimeDirectory=cmf-gps
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -IB /opt/cmf-gps/bridge.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX

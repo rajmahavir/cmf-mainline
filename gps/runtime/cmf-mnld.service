@@ -1,0 +1,22 @@
+[Unit]
+Description=CMF MediaTek GNSS receiver (isolated Android bionic)
+After=cmf-wifi-calibrate.service cmf-gps-feed.service
+Requires=cmf-gps-feed.service
+ConditionPathExists=/sys/bus/platform/devices/18c00000.gps
+StartLimitIntervalSec=300
+StartLimitBurst=4
+[Service]
+Type=simple
+RuntimeDirectory=cmf-g1-bionic.live
+RuntimeDirectoryMode=0700
+Environment=CMF_GPS_FACTORY_NV=1 CMF_GPS_SATELLITES=0 CMF_GPS_STANDALONE_ACQUISITION=1 CMF_GPS_ANDROID_MODE=1 CMF_GPS_ASSISTANCE=1 CMF_GPS_LIVE=1
+ExecStartPre=/bin/bash /opt/cmf-gps/control.sh prepare
+ExecStart=/usr/bin/unshare --mount --propagation private --net --pid --fork --kill-child /bin/bash /run/cmf-g1-bionic.live/bionic-root.sh /run/cmf-g1-bionic.live gnss 600
+ExecStop=/usr/bin/python3 -IB /opt/cmf-gps/stop.py $MAINPID
+ExecStopPost=/bin/bash /opt/cmf-gps/control.sh stop
+Restart=always
+RestartSec=8
+TimeoutStopSec=20
+LimitCORE=0
+[Install]
+WantedBy=multi-user.target

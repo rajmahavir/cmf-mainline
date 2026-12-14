@@ -13,7 +13,7 @@ Phosh can unlock with a fingerprint.
 
 | Piece | Where |
 |---|---|
-| MT6369 VFP 3.3 V supply | `kernel/patches/0020-regulator-mt636x-rf-add-the-MT6369-VFP-LDO.patch` |
+| MT6369 VFP 3.3 V supply | `kernel/patches/0021-regulator-mt636x-rf-add-the-MT6369-VFP-LDO.patch` |
 | Supply, pins and sensor node | `kernel/dts/mt6878-cmf-phone-1*.dts` (`fingerprint`, `vfp`, `fingerprint-default`) |
 | Board-control driver, `/dev/goodix_fp` | `cmf_goodix_fp.c`, `cmf_goodix_fp.h` (same ioctls and netlink 29 as the stock HAL expects) |
 | Bring-up tool | `gf-ctl.c` |

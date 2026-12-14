@@ -1,0 +1,144 @@
+--- a/data_link/linux/gps_dl_emi.c
++++ b/data_link/linux/gps_dl_emi.c
+@@ -12,7 +12,6 @@
+ #include <linux/module.h>
+ #include <linux/init.h>
+ #include <linux/types.h>
+-#include <linux/slab.h>
+ #include <linux/fs.h>
+ #include <linux/device.h>
+ #include <linux/platform_device.h>
+@@ -50,7 +49,7 @@
+ 	struct cdev chdev;
+ };
+ 
+-struct gps_icap_dev *gps_icap_dev_ptr;
++static struct gps_icap_dev gps_icap;
+ 
+ char gps_icap_local_buf[GPS_ICAP_BUF_SIZE];
+ 
+@@ -189,56 +188,64 @@
+ /*****************************************************************************/
+ void gps_icap_probe(void)
+ {
+-	int ret = 0, err = 0;
++	struct gps_icap_dev *icap = &gps_icap;
++	int ret;
+ 
+-	GDL_LOGD("start");
++	if (icap->dev)
++		return;
+ 
+-	gps_icap_dev_ptr = kzalloc(sizeof(*gps_icap_dev_ptr), GFP_KERNEL);
+-	if (gps_icap_dev_ptr == NULL) {
+-		err = -ENOMEM;
+-		ret = -ENOMEM;
+-		goto err_out;
++	ret = alloc_chrdev_region(&icap->devno, 0, 1, GPS_DL_EMI_DEVNAME);
++	if (ret)
++		goto err_log;
++
++	icap->cls = class_create("gpsemi");
++	if (IS_ERR(icap->cls)) {
++		ret = PTR_ERR(icap->cls);
++		goto err_region;
+ 	}
+ 
+-	GDL_LOGD("registering chardev");
+-	ret = alloc_chrdev_region(&gps_icap_dev_ptr->devno, 0, 1, GPS_DL_EMI_DEVNAME);
++	cdev_init(&icap->chdev, &gps_icap_fops);
++	icap->chdev.owner = THIS_MODULE;
++	ret = cdev_add(&icap->chdev, icap->devno, 1);
+ 	if (ret) {
+-		GDL_LOGE("alloc_chrdev_region fail: %d", ret);
+-		err = -ENOMEM;
+-		goto err_out;
+-	} else
+-		GDL_LOGD("major: %d, minor: %d",
+-			MAJOR(gps_icap_dev_ptr->devno), MINOR(gps_icap_dev_ptr->devno));
+-
+-	cdev_init(&gps_icap_dev_ptr->chdev, &gps_icap_fops);
+-	gps_icap_dev_ptr->chdev.owner = THIS_MODULE;
+-	err = cdev_add(&gps_icap_dev_ptr->chdev, gps_icap_dev_ptr->devno, 1);
+-	if (err) {
+-		GDL_LOGE("cdev_add fail: %d", err);
+-		goto err_out;
+-	}
+-
+-	gps_icap_dev_ptr->cls = class_create("gpsemi");
+-	if (IS_ERR(gps_icap_dev_ptr->cls)) {
+-		GDL_LOGE("unable to create class, err = %d\n", (int)PTR_ERR(gps_icap_dev_ptr->cls));
+-		goto err_out;
++		kobject_put(&icap->chdev.kobj);
++		goto err_class;
++	}
++
++	icap->dev = device_create(icap->cls, NULL, icap->devno, icap,
++				  GPS_DL_EMI_DEVNAME);
++	if (IS_ERR(icap->dev)) {
++		ret = PTR_ERR(icap->dev);
++		icap->dev = NULL;
++		goto err_cdev;
+ 	}
+-	gps_icap_dev_ptr->dev = device_create(gps_icap_dev_ptr->cls,
+-		NULL, gps_icap_dev_ptr->devno, gps_icap_dev_ptr, "gps_emi");
+ 
+ 	GDL_LOGI("done");
+ 	return;
+ 
+-err_out:
+-	if (gps_icap_dev_ptr != NULL) {
+-		if (err == 0)
+-			cdev_del(&gps_icap_dev_ptr->chdev);
+-		if (ret == 0)
+-			unregister_chrdev_region(gps_icap_dev_ptr->devno, 1);
+-
+-		kfree(gps_icap_dev_ptr);
+-		gps_icap_dev_ptr = NULL;
+-	}
++err_cdev:
++	cdev_del(&icap->chdev);
++err_class:
++	class_destroy(icap->cls);
++err_region:
++	unregister_chrdev_region(icap->devno, 1);
++err_log:
++	GDL_LOGE("EMI character device registration failed: %d", ret);
++}
++
++void gps_icap_remove(void)
++{
++	struct gps_icap_dev *icap = &gps_icap;
++
++	if (!icap->dev)
++		return;
++
++	cdev_del(&icap->chdev);
++	device_destroy(icap->cls, icap->devno);
++	class_destroy(icap->cls);
++	unregister_chrdev_region(icap->devno, 1);
++	icap->dev = NULL;
++	GDL_LOGI("EMI character device removed");
+ }
+ 
+ #endif /* GPS_DL_HAS_PLAT_DRV */
+--- a/data_link/linux/inc/gps_dl_emi.h
++++ b/data_link/linux/inc/gps_dl_emi.h
+@@ -11,6 +11,7 @@
+ #define GPS_ICAP_BUF_SIZE 0x50000 /* 320KB */
+ 
+ void gps_icap_probe(void);
++void gps_icap_remove(void);
+ #endif
+ 
+ #endif /* _GPS_GPS_DL_EMI_H */
+--- a/data_link/linux/gps_dl_linux_reserved_mem.c
++++ b/data_link/linux/gps_dl_linux_reserved_mem.c
+@@ -101,6 +101,7 @@
+ 
+ void gps_dl_reserved_mem_deinit(void)
+ {
++	gps_icap_remove();
+ 	gps_dl_reserved_mem_deinit_v1();
+ #if (GPS_DL_CONN_EMI_MERGED)
+ 	gps_dl_reserved_mem_deinit_v2();
