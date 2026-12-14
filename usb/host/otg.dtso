@@ -1,0 +1,8 @@
+/dts-v1/;
+/plugin/;
+
+&{/soc@0/usb0@11201000} {
+    dr_mode = "otg";
+    usb-role-switch;
+    role-switch-default-mode = "peripheral";
+};

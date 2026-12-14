@@ -1,0 +1,120 @@
+--- /dev/null
++++ b/Kbuild
+@@ -0,0 +1,2 @@
++obj-m += data_link/plat/v051/
++obj-m += gps_pwr/
+--- a/data_link/plat/v051/Kbuild
++++ b/data_link/plat/v051/Kbuild
+@@ -74,14 +74,14 @@
+ 
+ GPS_DRV_CONTROL_LNA := n
+ GPS_DL_HAS_MOCK := n
+-GPS_SRC_FOLDER := $(srctree)/$(src)/../..
++GPS_SRC_FOLDER := $(src)/../..
+ ccflags-y += -DMTK_GENERIC_HAL
+ 
+-ccflags-y += -I$(srctree)/$(src)
+-ccflags-y += -I$(srctree)/$(src)/inc
+-ccflags-y += -I$(srctree)/$(src)/hw/inc
++ccflags-y += -I$(src)
++ccflags-y += -I$(src)/inc
++ccflags-y += -I$(src)/hw/inc
+ 
+-CONNINFRA_SRC_FOLDER := $(srctree)/$(src)/../../../../conninfra
++CONNINFRA_SRC_FOLDER := $(src)/../../../../conninfra
+ ccflags-y += -I$(CONNINFRA_SRC_FOLDER)/include
+ ccflags-y += -I$(CONNINFRA_SRC_FOLDER)/conn_drv/connv2/debug_utility/metlog
+ ccflags-y += -DGPS_DL_HAS_CONNINFRA_DRV=1
+--- a/data_link/hw/inc/gps_dl_hw_atf.h
++++ b/data_link/hw/inc/gps_dl_hw_atf.h
+@@ -5,6 +5,9 @@
+ 
+ #include <linux/arm-smccc.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
++#ifndef MTK_SIP_KERNEL_GPS_CONTROL
++#define MTK_SIP_KERNEL_GPS_CONTROL MTK_SIP_SMC_CMD(0x537)
++#endif
+ 
+ 
+ enum conn_smc_opid {
+--- a/data_link/linux/gps_dl_linux_plat_drv.c
++++ b/data_link/linux/gps_dl_linux_plat_drv.c
+@@ -580,14 +580,13 @@
+ 	return 0;
+ }
+ 
+-static int gps_dl_remove(struct platform_device *pdev)
++static void gps_dl_remove(struct platform_device *pdev)
+ {
+ 	struct gps_each_device *p_each_dev = gps_dl_device_get(GPS_DATA_LINK_ID0);
+ 
+ 	GDL_LOGW_INI("do gps_dl_remove");
+ 	platform_set_drvdata(pdev, NULL);
+ 	p_each_dev->private_data = NULL;
+-	return 0;
+ }
+ 
+ static int gps_dl_drv_suspend(struct device *dev)
+--- a/data_link/linux/gps_dl_osal.c
++++ b/data_link/linux/gps_dl_osal.c
+@@ -11,7 +11,8 @@
+ 
+ char *gps_dl_osal_strncpy(char *dst, const char *src, unsigned int len)
+ {
+-	return strncpy(dst, src, len);
++	strscpy_pad(dst, src, len);
++	return dst;
+ }
+ 
+ char *gps_dl_osal_strsep(char **str, const char *c)
+@@ -345,7 +346,7 @@
+ {
+ 	struct timer_list *timer = &pTimer->timer;
+ 
+-	del_timer(timer);
++	timer_delete(timer);
+ 	return 0;
+ }
+ 
+@@ -353,7 +354,7 @@
+ {
+ 	struct timer_list *timer = &pTimer->timer;
+ 
+-	del_timer_sync(timer);
++	timer_delete_sync(timer);
+ 	return 0;
+ }
+ 
+--- a/data_link/linux/gps_dl_emi.c
++++ b/data_link/linux/gps_dl_emi.c
+@@ -218,7 +218,7 @@
+ 		goto err_out;
+ 	}
+ 
+-	gps_icap_dev_ptr->cls = class_create(THIS_MODULE, "gpsemi");
++	gps_icap_dev_ptr->cls = class_create("gpsemi");
+ 	if (IS_ERR(gps_icap_dev_ptr->cls)) {
+ 		GDL_LOGE("unable to create class, err = %d\n", (int)PTR_ERR(gps_icap_dev_ptr->cls));
+ 		goto err_out;
+--- a/data_link/linux/gps_each_device.c
++++ b/data_link/linux/gps_each_device.c
+@@ -567,7 +567,7 @@
+ 		return result;
+ 	}
+ 
+-	dev->cls = class_create(THIS_MODULE, dev->cfg.dev_name);
++	dev->cls = class_create(dev->cfg.dev_name);
+ 	if (IS_ERR(dev->cls)) {
+ 		GDL_LOGE("class_create fail on %s", dev->cfg.dev_name);
+ 		return -1;
+--- a/gps_pwr/gpspwr.c
++++ b/gps_pwr/gpspwr.c
+@@ -191,7 +191,7 @@
+ 		pr_info("cdev_add fail: %d\n", err);
+ 		goto err_out;
+ 	}
+-	gps_pwr_devobj->cls = class_create(THIS_MODULE, "gps_pwr");
++	gps_pwr_devobj->cls = class_create("gps_pwr");
+ 	if (IS_ERR(gps_pwr_devobj->cls)) {
+ 		pr_info("Unable to create class, err = %d\n", (int)PTR_ERR(gps_pwr_devobj->cls));
+ 	goto err_out;

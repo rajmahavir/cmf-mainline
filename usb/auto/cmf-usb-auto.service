@@ -1,0 +1,14 @@
+[Unit]
+Description=CMF automatic USB data and power roles
+After=systemd-udevd.service usb-gadget.target
+StartLimitIntervalSec=180
+StartLimitBurst=4
+[Service]
+Type=simple
+RuntimeDirectory=cmf-usb-auto
+ExecStart=/usr/bin/python3 -IB /opt/cmf-usb/auto.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=18
+[Install]
+WantedBy=multi-user.target

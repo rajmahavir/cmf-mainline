@@ -1,0 +1,43 @@
+--- a/gps_pwr/Kbuild
++++ b/gps_pwr/Kbuild
+@@ -42,6 +42,7 @@
+ GPS_PWR_TEST_SUPPORT :=n
+ MODULE_NAME := gps_pwr
+ obj-m += $(MODULE_NAME).o
++ccflags-y += -DCONFIG_CMF_G1_BIND_ONLY=1
+ 
+ $(MODULE_NAME)-objs += gpspwr.o
+ ifeq ($(GPS_PWR_TEST_SUPPORT),y)
+--- a/gps_pwr/gpspwr.c
++++ b/gps_pwr/gpspwr.c
+@@ -89,6 +89,9 @@
+ {
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_CMF_G1_BIND_ONLY))
++		return -EOPNOTSUPP;
++
+ 	gps_pwr_open_state = true;
+ 	ret = conn_pwr_drv_pre_on(DRV_TYPE_GPS, &battery_level);
+ 	has_new_battery_level = true;
+@@ -104,6 +107,9 @@
+ {
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_CMF_G1_BIND_ONLY))
++		return 0;
++
+ 	gps_pwr_open_state = false;
+ 	ret = conn_pwr_drv_post_off(DRV_TYPE_GPS);
+ 	pr_info("conn_pwr_drv_post_off ret = %d\n", ret);
+@@ -200,7 +206,9 @@
+ 	init_waitqueue_head(&GPS_PWR_wq);
+ 	has_new_battery_level = false;
+ 	gps_pwr_open_state = false;
+-	conn_pwr_register_event_cb(DRV_TYPE_GPS, (CONN_PWR_EVENT_CB)gps_pwr_msg_cb);
++	/* connadp has no synchronized unregister operation for this callback. */
++	if (!IS_ENABLED(CONFIG_CMF_G1_BIND_ONLY))
++		conn_pwr_register_event_cb(DRV_TYPE_GPS, gps_pwr_msg_cb);
+ 
+ 	gps_pwr_devobj->dev = device_create(gps_pwr_devobj->cls,
+ 		NULL, gps_pwr_devobj->devno, gps_pwr_devobj, "gps_pwr");

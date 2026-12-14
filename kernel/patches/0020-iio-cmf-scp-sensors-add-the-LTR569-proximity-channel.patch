@@ -1,0 +1,226 @@
+From 3576e7b5aa2cf0ddd867295e246701e7a2bc8d68 Mon Sep 17 00:00:00 2001
+From: CMF mainline <cmf-mainline@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 08:55:00 +0000
+Subject: [PATCH] iio: cmf-scp-sensors: add the LTR569 proximity channel
+
+The SCP sensor hub on the CMF Phone 1 also lists an ltr569_ps proximity
+sensor (type 8). When it is listed, enable its on-change stream and
+register a third IIO device, cmf-scp-ltr569-ps, with:
+
+  in_proximity_raw        1000 when near, 0 when far
+  in_proximity_nearlevel  500
+  in_proximity_adc        the last raw ADC word from the SCP
+
+The first report word is an Android-style distance in cm (0 near,
+5 far); the 104j test build had near and far the wrong way round and
+104k reports near only at distance 0. Proximity is optional: if the
+stream cannot be enabled the accelerometer and light sensor still work.
+
+Tested on 104k: iio-sensor-proxy reports HasProximity and the value
+follows a hand over the sensor. Screen blanking during a real call has
+not been tested yet.
+---
+ drivers/iio/cmf-scp-sensors.c | 99 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 98 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iio/cmf-scp-sensors.c b/drivers/iio/cmf-scp-sensors.c
+index b1d6753..eac09c1 100644
+--- a/drivers/iio/cmf-scp-sensors.c
++++ b/drivers/iio/cmf-scp-sensors.c
+@@ -83,6 +83,10 @@
+ #define SENSOR_ENABLE			1
+ #define SENSOR_ACCEL			1
+ #define SENSOR_LIGHT			5
++#define SENSOR_PROXIMITY		8
++#define PROXIMITY_NEAR_RAW		1000
++#define PROXIMITY_NEAR_LEVEL		500
++#define PROXIMITY_LOG_EVENTS		12
+ #define SENSOR_READY			4
+ #define SENSOR_LIST			5
+ #define SENSOR_SHARE_MEMORY		11
+@@ -123,11 +127,17 @@ struct cmf_scp {
+ 	u32 light_gain;
+ 	s32 axes[3];
+ 	s32 lux;
++	s32 prox_near;
++	s32 prox_adc;
++	unsigned int prox_logged;
+ 	u8 sequence;
+ 	bool accel_valid;
+ 	bool light_valid;
+ 	bool accel_enabled;
+ 	bool light_enabled;
++	bool prox_listed;
++	bool prox_valid;
++	bool prox_enabled;
+ 	bool clock_voted;
+ 	bool released;
+ 	bool rings_ready;
+@@ -399,6 +409,11 @@ static int sensor_read_list(struct cmf_scp *scp)
+ 
+ 	for (i = 0; i < wp; i += SENSOR_LIST_ENTRY) {
+ 		memcpy_fromio(record, list + SENSOR_RING_HEADER + i, sizeof(record));
++		dev_info(scp->dev, "SCP sensor list: type %u gain %u name %.16s\n",
++			 record[0], get_unaligned_le32(record + 4), (const char *)record + 8);
++		if (record[0] == SENSOR_PROXIMITY &&
++		    !strncmp((const char *)record + 8, "ltr569_ps", 16))
++			scp->prox_listed = true;
+ 		if (record[0] == SENSOR_ACCEL &&
+ 		    !strncmp((const char *)record + 8, "icm4n607_acc", 16))
+ 			scp->accel_gain = get_unaligned_le32(record + 4);
+@@ -430,6 +445,7 @@ static void sensor_invalidate(struct cmf_scp *scp)
+ 	guard(mutex)(&scp->sample_lock);
+ 	scp->accel_valid = false;
+ 	scp->light_valid = false;
++	scp->prox_valid = false;
+ }
+ 
+ static int sensor_collect(struct cmf_scp *scp)
+@@ -478,6 +494,24 @@ static int sensor_collect(struct cmf_scp *scp)
+ 			scp->lux = get_unaligned_le32(record + 12);
+ 			scp->light_valid = true;
+ 			break;
++		case SENSOR_PROXIMITY:
++			if (!scp->prox_enabled)
++				break;
++			scp->prox_near = get_unaligned_le32(record + 12);
++			scp->prox_adc = get_unaligned_le32(record + 16);
++			scp->prox_valid = true;
++			if (scp->prox_logged < PROXIMITY_LOG_EVENTS) {
++				scp->prox_logged++;
++				dev_info(scp->dev,
++					 "proximity event: words %d %d %d %d %d %d\n",
++					 (s32)get_unaligned_le32(record + 12),
++					 (s32)get_unaligned_le32(record + 16),
++					 (s32)get_unaligned_le32(record + 20),
++					 (s32)get_unaligned_le32(record + 24),
++					 (s32)get_unaligned_le32(record + 28),
++					 (s32)get_unaligned_le32(record + 32));
++			}
++			break;
+ 		}
+ 	}
+ 	writel(scp->read_pos, data);
+@@ -548,6 +582,13 @@ static int sensor_start_streams(struct cmf_scp *scp)
+ 	light = sensor_enable(scp, SENSOR_LIGHT, 100 * NSEC_PER_MSEC);
+ 	if (!light)
+ 		scp->light_enabled = true;
++	/* Proximity is optional: a failure keeps the accelerometer and light. */
++	if (scp->prox_listed) {
++		if (!sensor_enable(scp, SENSOR_PROXIMITY, 100 * NSEC_PER_MSEC))
++			scp->prox_enabled = true;
++		else
++			dev_warn(scp->dev, "Could not enable the proximity stream\n");
++	}
+ 
+ 	return accel ?: light;
+ }
+@@ -556,6 +597,8 @@ static int sensor_stop_streams(struct cmf_scp *scp)
+ {
+ 	int light, accel;
+ 
++	if (sensor_set_stream(scp, SENSOR_PROXIMITY, 0, &scp->prox_enabled))
++		dev_warn(scp->dev, "Could not disable the proximity stream\n");
+ 	light = sensor_set_stream(scp, SENSOR_LIGHT, 0, &scp->light_enabled);
+ 	accel = sensor_set_stream(scp, SENSOR_ACCEL, 0, &scp->accel_enabled);
+ 	sensor_invalidate(scp);
+@@ -572,6 +615,18 @@ static int cmf_scp_read_raw(struct iio_dev *iio, const struct iio_chan_spec *cha
+ 	mutex_lock(&scp->sample_lock);
+ 	switch (mask) {
+ 	case IIO_CHAN_INFO_RAW:
++		if (chan->type == IIO_PROXIMITY) {
++			/*
++			 * On-change sensor: the last SCP report stays current. Word 0 is an
++			 * Android-style distance in cm (0 = near, 5 = far), as measured on
++			 * 104j; report near only when the distance is 0.
++			 */
++			if (scp->prox_valid) {
++				*value = scp->prox_near == 0 ? PROXIMITY_NEAR_RAW : 0;
++				ret = IIO_VAL_INT;
++			}
++			break;
++		}
+ 		if (scp->accel_valid && time_before(jiffies, scp->accel_stamp + HZ)) {
+ 			*value = scp->axes[chan->address];
+ 			ret = IIO_VAL_INT;
+@@ -611,6 +666,29 @@ static const struct iio_chan_spec_ext_info cmf_scp_accel_ext_info[] = {
+ 	{},
+ };
+ 
++static ssize_t cmf_scp_prox_nearlevel(struct iio_dev *iio, uintptr_t private,
++				      const struct iio_chan_spec *chan, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", PROXIMITY_NEAR_LEVEL);
++}
++
++static ssize_t cmf_scp_prox_adc(struct iio_dev *iio, uintptr_t private,
++				const struct iio_chan_spec *chan, char *buf)
++{
++	struct cmf_scp *scp = *(struct cmf_scp **)iio_priv(iio);
++
++	guard(mutex)(&scp->sample_lock);
++	if (!scp->prox_valid)
++		return -EAGAIN;
++	return sysfs_emit(buf, "%d\n", scp->prox_adc);
++}
++
++static const struct iio_chan_spec_ext_info cmf_scp_prox_ext_info[] = {
++	{ .name = "nearlevel", .shared = IIO_SEPARATE, .read = cmf_scp_prox_nearlevel },
++	{ .name = "adc", .shared = IIO_SEPARATE, .read = cmf_scp_prox_adc },
++	{},
++};
++
+ static const struct iio_info cmf_scp_iio_info = {
+ 	.read_raw = cmf_scp_read_raw,
+ };
+@@ -638,6 +716,14 @@ static const struct iio_chan_spec cmf_scp_light_channels[] = {
+ 	},
+ };
+ 
++static const struct iio_chan_spec cmf_scp_prox_channels[] = {
++	{
++		.type = IIO_PROXIMITY,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.ext_info = cmf_scp_prox_ext_info,
++	},
++};
++
+ static int cmf_scp_register_iio(struct cmf_scp *scp, const char *name,
+ 				const struct iio_chan_spec *channels, unsigned int count)
+ {
+@@ -842,6 +928,12 @@ static int cmf_scp_probe(struct platform_device *pdev)
+ 				   ARRAY_SIZE(cmf_scp_light_channels));
+ 	if (ret)
+ 		return ret;
++	if (scp->prox_enabled) {
++		ret = cmf_scp_register_iio(scp, "cmf-scp-ltr569-ps", cmf_scp_prox_channels,
++					   ARRAY_SIZE(cmf_scp_prox_channels));
++		if (ret)
++			return ret;
++	}
+ 
+ 	queue_delayed_work(system_freezable_wq, &scp->sample_work, 0);
+ 	dev_info(dev, "SCP accelerometer and ambient-light sensor available\n");
+@@ -906,7 +998,12 @@ static struct platform_driver cmf_scp_driver = {
+ 	.probe = cmf_scp_probe,
+ 	.shutdown = cmf_scp_shutdown,
+ 	.driver = {
++#ifdef MODULE
++		/* Stage 105 P1 test build: binds after the built-in driver is unbound. */
++		.name = "cmf-scp-sensors-p",
++#else
+ 		.name = "cmf-scp-sensors",
++#endif
+ 		.of_match_table = cmf_scp_of_match,
+ 		.pm = pm_sleep_ptr(&cmf_scp_pm_ops),
+ 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+@@ -914,5 +1011,5 @@ static struct platform_driver cmf_scp_driver = {
+ };
+ module_platform_driver(cmf_scp_driver);
+ 
+-MODULE_DESCRIPTION("CMF Phone 1 MT6878 SCP accelerometer and light sensor");
++MODULE_DESCRIPTION("CMF Phone 1 MT6878 SCP accelerometer, light and proximity sensor");
+ MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

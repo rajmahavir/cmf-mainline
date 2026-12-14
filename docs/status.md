@@ -1,6 +1,6 @@
 # Hardware status
 
-State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0019) build everything below except the camera, GPS and USB host mode, which run on Stage 105 development images (104i–104k) and are not published yet. "Works" means it was used, not just probed.
+State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0020) build everything below except the camera, GPS and USB host mode. Those run on the Stage 105 development images (104i–104k, now 104k-usb2); their source is in [camera/](../camera/), [gps/](../gps/) and [usb/](../usb/), and a few kernel-tree pieces for the camera are still to be split into patches. "Works" means it was used, not just probed.
 
 | Component | Status | Notes |
 |---|---|---|
@@ -19,18 +19,19 @@ State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, boot
 | SMS | ⚠️ untested | ModemManager plugin has SMS support; not verified on this phone |
 | Audio | ✅ works | speaker (AW88261 amp), microphones, call audio; headset jack not tested |
 | Battery | ✅ works | MT6375 fuel gauge: capacity, charging status |
-| Charging | ✅ works | charges while running Linux |
+| Charging | ✅ works | charges while running Linux. On the 104k-usb2 image the USB input is capped at 500 mA, so charging from a PC works and wall charging is slower; a dedicated wall adapter is not tested yet |
 | Suspend (s2idle) | 🚧 in progress | real s2idle for >60 s and wake on incoming call verified; Power-key wake and watchdog handling in suspend still open; sleep targets masked by default |
 | TEE (Kinibi) | ✅ optional | driver loads and talks to the TEE; nothing in the default system uses it yet |
 | Hardware watchdog | ✅ works | fed by systemd (20 s) |
 | RTC | ✅ works | MT6685 exposes `/dev/rtc0`, sets the system clock at boot and accepts time updates. Offline boot, time set/readback and the Android round trip verified on Stage 97. |
-| Camera | 🚧 experimental | Front GC16B3C through the MT6878 hardware ISP, shown to apps as **"CMF front camera"** through PipeWire. GNOME Snapshot gives an upright, mirrored 1080×1440 portrait preview at 30 fps, saves upright photos and records H.264 video with microphone audio (a 2.5-minute clip tested). Locking the screen pauses the camera and it comes back on unlock; killing the app or the bridge releases it cleanly; 50 open/close cycles and a 30-minute preview (54,560 frames, no drops, about 8% CPU, 42 °C) passed. The first frame takes about 3.8 s. The raw path (libcamera soft ISP, calibrated colour matrix) stays as a fallback. Not done yet: adaptive white balance and colour tuning on the ISP path, full 16 MP stills. Rear cameras not started. The kernel patches are still trial-stage and not published yet. |
+| Camera | 🚧 experimental | Front GC16B3C through the MT6878 hardware ISP, shown to apps as **"CMF front camera"** through PipeWire. GNOME Snapshot gives an upright, mirrored 1080×1440 portrait preview at 30 fps, saves upright photos and records H.264 video with microphone audio (a 2.5-minute clip tested). Locking the screen pauses the camera and it comes back on unlock; killing the app or the bridge releases it cleanly; 50 open/close cycles and a 30-minute preview (54,560 frames, no drops, about 8% CPU, 42 °C) passed. The first frame takes about 3.8 s. The raw path (libcamera soft ISP, calibrated colour matrix) stays as a fallback. Not done yet: adaptive white balance and colour tuning on the ISP path, full 16 MP stills. Rear cameras not started. Source: [camera/](../camera/); the camera device tree nodes and the display IOMMU header are not split into patches yet. |
 | Accelerometer and ambient light | ✅ works | The MT6878 SCP driver exposes the ICM4N607 accelerometer and LTR569 light sensor at boot. Verified automatic dimming and brightening on Stage 99. The owner confirmed portrait and both landscape orientations with the corrected mount matrix, carried in the Stage 99b device tree. |
+| Proximity | 🚧 experimental | LTR569 through the same SCP driver (patch 0020): `cmf-scp-ltr569-ps` reports `in_proximity_raw` 1000 near / 0 far and `in_proximity_nearlevel` 500, and `iio-sensor-proxy` shows HasProximity. Verified by covering the sensor on 104k. Screen blanking during a real call not tested yet. |
 | Fingerprint | ❌ missing | |
 | NFC | ❌ missing | |
-| GPS/GNSS | 🚧 experimental | The phone's own MediaTek GNSS receiver runs through the vendor location daemon, taken read-only from the phone's Android vendor partition and run in a sandbox. Its NMEA goes to GPSD and GeoClue, so Linux apps get the location. An outdoor 3D fix has been seen; indoors there is no fix. It runs continuously and uses battery. Not published yet. |
+| GPS/GNSS | 🚧 experimental | The phone's own MediaTek GNSS receiver runs through the vendor location daemon, taken read-only from the phone's Android vendor partition and run in a sandbox. Its NMEA goes to GPSD and GeoClue, so Linux apps get the location. An outdoor 3D fix has been seen; indoors there is no fix. It runs continuously and uses battery. Source: [gps/](../gps/). |
 | Vibration | ❌ not tested | |
-| USB OTG / host | 🚧 experimental | Dual-role USB with automatic switching: serial console and charging on a PC, USB host for a flash drive through a hub, either phone-powered (5 V, 500 mA cap, battery above 20%) or charger-powered. USB 2.0 High Speed. Charging from a PC is limited to 500 mA. No PD negotiation, fast charging or HDMI. Not published yet. |
+| USB OTG / host | 🚧 experimental | Dual-role USB with automatic switching: serial console and charging on a PC, USB host for a flash drive through a hub, either phone-powered (5 V, 500 mA cap, battery above 20%) or charger-powered. USB 2.0 High Speed. Charging from a PC is limited to 500 mA. No PD negotiation, fast charging or HDMI. Automatic switching and reboot checks passed on 14 December. Source: [usb/](../usb/). |
 
 ## Reference device
 
