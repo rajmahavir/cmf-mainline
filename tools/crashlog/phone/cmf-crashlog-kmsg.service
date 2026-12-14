@@ -1,12 +1,18 @@
 # CMF: stream the kernel log to your log receiver (UDP 5514) as it
 # is written, so a hang or watchdog reset leaves its last lines off-device.
 # RAM pstore does not survive resets on this phone.
+#
+# The wait for the route to the receiver runs inside ExecStart, not ExecStartPre:
+# a Type=simple start job completes at fork, so a boot without network still
+# reaches multi-user.target. Connected UDP sockets keep the route chosen when
+# they open, so the sender waits (up to 180 s) for the Tailscale route first.
+# On a LAN receiver, drop the two "ip route get ... tailscale0" checks.
 [Unit]
 Description=CMF crash log: stream /dev/kmsg to your log receiver
 After=tailscaled.service network-online.target
 Wants=network-online.target
 [Service]
-ExecStart=/bin/bash -c "exec 3>/dev/udp/RECEIVER_IP/5514; exec stdbuf -oL cat /dev/kmsg >&3"
+ExecStart=/bin/bash -c "for i in $(seq 180); do ip route get RECEIVER_IP | grep -q tailscale0 && break; sleep 1; done; ip route get RECEIVER_IP | grep -q tailscale0 || exit 1; exec 3>/dev/udp/RECEIVER_IP/5514; exec stdbuf -oL cat /dev/kmsg >&3"
 Restart=always
 RestartSec=3
 Nice=-5
