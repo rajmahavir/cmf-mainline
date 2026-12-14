@@ -30,7 +30,7 @@ State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, boot
 | Fingerprint | 🚧 experimental, untested | Kernel side only: the sensor's supply, pins, reset and interrupt, and `/dev/goodix_fp` for the phone's own fingerprint software. Builds in the cloud; not yet tried on the phone. Next: the M1/M2 phone test in `drivers-oot/goodix-fp/`. Unlock with a fingerprint does not work yet. |
 | NFC | ❌ missing | |
 | GPS/GNSS | 🚧 experimental | The phone's own MediaTek GNSS receiver runs through the vendor location daemon, taken read-only from the phone's Android vendor partition and run in a sandbox. Its NMEA goes to GPSD and GeoClue, so Linux apps get the location. An outdoor 3D fix has been seen; indoors there is no fix. It runs continuously and uses battery. Source: [gps/](../gps/). |
-| Vibration | ❌ not tested | |
+| Vibration | ❌ missing | The motor is driven by an ICS RT6010 haptic chip on I2C bus 0 at 0x5f (stock compatible `ics,haptic_sfdc_rt`, enable on GPIO 38, interrupt on GPIO 9). Mainline has no driver for it, so the kernel config enables none. Next: port the driver from the public GPL kernel source as an out-of-tree module with a force-feedback (`ff-memless`) input device, plus its device tree node. |
 | USB OTG / host | 🚧 experimental | Dual-role USB with automatic switching: serial console and charging on a PC, USB host for a flash drive through a hub, either phone-powered (5 V, 500 mA cap, battery above 20%) or charger-powered. USB 2.0 High Speed. Charging from a PC is limited to 500 mA. No PD negotiation, fast charging or HDMI. Automatic switching and reboot checks passed on 14 December. Source: [usb/](../usb/). |
 
 ## Reference device

@@ -24,7 +24,7 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 | GPS, USB host | experimental: GPS through the phone's own receiver to GPSD/GeoClue ([gps/](gps/)); automatic USB role switching for a flash drive or hub, phone-powered or charger-powered ([usb/](usb/)) |
 | Debug | USB serial root console (`ttyGS0`) from the very first boot |
 
-Missing: rear cameras, fingerprint, NFC. See [docs/status.md](docs/status.md).
+Missing: rear cameras, fingerprint, NFC, vibration. See [docs/status.md](docs/status.md).
 
 ## How it fits together
 
