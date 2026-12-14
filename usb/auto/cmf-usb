@@ -1,0 +1,99 @@
+#!/bin/bash
+# CMF USB2. "otg" selects phone power. "host" keeps power external.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+role=/sys/class/usb_role/11201000.usb0-role-switch/role
+udc=/sys/kernel/config/usb_gadget/g1/UDC
+power=/sys/class/power_supply/cmf-usb-input/online
+source_state=/sys/module/cmf_source/parameters/active
+driver=/opt/cmf-usb/cmf_source.ko
+if [[ ! -e $role ]]; then echo "USB dual-role kernel required" >&2; exit 1; fi
+sourcing() { [[ -r $source_state && $(cat "$source_state") == Y ]]; }
+status() {
+    if [[ -r /run/cmf-usb-auto/state ]]; then
+        printf 'Auto: '; cat /run/cmf-usb-auto/state
+    fi
+    printf 'USB role %s, ' "$(cat "$role")"
+    if sourcing; then
+        echo 'phone supplying USB power (5 V, 500 mA limit)'
+    elif [[ -e $source_state ]]; then
+        echo 'phone power session ended.'
+    else
+        printf 'VBUS detected %s (sampled)\n' "$(cat "$power" 2>/dev/null || echo unknown)"
+    fi
+    lsusb -t
+    lsblk -dno NAME,TRAN,SIZE,RO | awk '$2=="usb"'
+}
+case ${1:-status} in
+ status) status; exit;;
+ auto) [[ $EUID == 0 ]] || exit 1; systemctl enable --now cmf-usb-auto.service; exit;;
+ host|otg|device) ;;
+ *) echo 'Usage: cmf-usb [status|auto|otg|host|device]' >&2; exit 2;;
+esac
+[[ $EUID == 0 ]] || { echo 'Use sudo to switch roles' >&2; exit 1; }
+exec 9>/run/lock/cmf-usb.lock
+flock -n 9 || { echo 'Automatic USB policy or another switch owns the port. To use manual mode stop cmf-usb-auto.service first.' >&2; exit 1; }
+[[ $(sha256sum /dev/disk/by-partlabel/boot_a | cut -d' ' -f1) == 25d23bc99653d36e50db21ffff9df2b912186a474ff1d0d5f064e3250b00c80a ]] || { echo 'Unqualified boot image' >&2; exit 1; }
+off() {
+    if [[ -e $source_state ]]; then rmmod cmf_source || return 1; sleep 1; fi
+}
+to_device() {
+    off || return 1
+    echo device >"$role"
+    sleep 1
+    [[ $(cat "$role") == device ]] || return 1
+    if [[ -z $(cat "$udc") ]]; then echo 11201000.usb0 >"$udc"; fi
+    systemctl start serial-getty@ttyGS0.service
+}
+if [[ $1 == device ]]; then
+    if [[ -e /sys/bus/usb/devices/1-1 ]]; then
+        echo 'Eject disks and disconnect the peripheral or hub first.' >&2; exit 1
+    fi
+    to_device
+    status
+    exit
+fi
+if sourcing; then
+    status
+    if [[ $1 == host ]]; then echo 'Unplug the hub and run cmf-usb device before changing power sources.' >&2; exit 1; fi
+    exit 0
+fi
+off
+if [[ $1 == otg ]]; then
+    echo 'Phone power requires an unpowered accessory. Keep chargers and PCs disconnected.'
+    echo '1b77682d99a06c2d652e2af12291659645cb4768531e349aa24a0a0bf6d436b6  /opt/cmf-usb/cmf_source.ko' | sha256sum -c --quiet -
+    [[ $(modinfo -F signer "$driver") == 'CMF Mainline Kernel Module Signing' ]]
+    required=0
+else
+    echo 'External power mode requires a charger-powered hub. Disconnect the PC first.'
+    required=1
+fi
+for i in {1..7}; do
+    if [[ $(cat "$power") == "$required" ]]; then break; fi
+    sleep 1
+done
+if [[ $(cat "$power") != "$required" ]]; then
+    echo 'Unexpected USB voltage. Check the cable and power source.' >&2
+    exit 1
+fi
+modprobe usb-storage
+if [[ $1 == otg && -e /sys/bus/usb/devices/1-1 ]]; then echo 'USB device already present' >&2; exit 1; fi
+trap 'trap - ERR; to_device; exit 1' ERR
+if [[ $(cat "$role") != host ]]; then
+    test "$(cat "$udc")" = 11201000.usb0
+    systemctl stop serial-getty@ttyGS0.service
+    echo '' >"$udc"
+    sleep 1
+    test "$(cat "$power")" = "$required"
+    echo host >"$role"
+    sleep 1
+    test "$(cat "$role")" = host
+fi
+if [[ $1 == otg ]]; then
+    insmod "$driver"
+    sleep 1
+    sourcing
+fi
+trap - ERR
+sleep 2
+status

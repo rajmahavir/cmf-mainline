@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Chrome GPS
+Comment=Google Maps with live GeoClue and GPSD in a separate Chrome profile
+Exec=/usr/local/bin/cmf-gps-chrome
+Icon=google-chrome
+StartupWMClass=cmf-gps-chrome
+Terminal=false
+Categories=Network;WebBrowser;
+X-Purism-FormFactor=Workstation;Mobile;

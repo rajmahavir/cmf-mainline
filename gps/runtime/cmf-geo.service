@@ -1,0 +1,20 @@
+[Unit]
+Description=CMF GPSD to GeoClue NMEA adapter
+Wants=gpsd.service
+After=gpsd.service
+Before=geoclue.service
+[Service]
+User=gpsd
+Group=geoclue
+RuntimeDirectory=cmf-geo
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/bin/python3 -IB /opt/cmf-gps/geo.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_UNIX
+[Install]
+WantedBy=multi-user.target

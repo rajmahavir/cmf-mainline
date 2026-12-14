@@ -1,0 +1,26 @@
+/dts-v1/;
+/plugin/;
+
+/* Match the stock LK GPS slice within the existing conninfra reservation. */
+&{/soc@0} {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	gps@18c00000 {
+		compatible = "mediatek,mt6878-gps";
+		status = "okay";
+		reg = <0x18c00000 0x100000>, <0x18000000 0x100000>,
+		      <0x1c000000 0x4>, <0x1c013058 0x4>,
+		      <0x1c013060 0x4>, <0x1c0130f8 0x28>;
+		reg-names = "conn_gps_base", "conn_infra_base", "status_dummy_cr",
+			    "tia2_gps_on", "tia2_gps_rc_sel", "tia2_gps_debug";
+		interrupt-parent = <&cmf_gic>;
+		interrupts = <0 379 4 0>, <0 380 4 0>, <0 381 4 0>,
+			     <0 382 4 0>, <0 383 4 0>, <0 389 4 0>,
+			     <0 129 4 0>;
+		emi-connac-ver = <2>;
+		emi-addr = /bits/ 64 <0x86a00000>;
+		emi-size = <0x100000>;
+		b13b14-status-addr = <0x1c000008>;
+	};
+};

@@ -1,0 +1,39 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * MT6878 GNSS candidate for the 104k DTB. Both nodes are disabled until
+ * the dedicated EMI allocation and the firmware handoff can be qualified.
+ */
+
+&{/reserved-memory} {
+	gps_emi_candidate: gps-emi {
+		status = "disabled";
+		no-map;
+		size = <0 0x100000>;
+		alignment = <0 0x100000>;
+		alloc-ranges = <0 0x40000000 0 0x80000000>;
+	};
+};
+
+&{/soc@0} {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	gps@18c00000 {
+		compatible = "mediatek,mt6878-gps";
+		status = "disabled";
+		reg = <0x18c00000 0x100000>, <0x18000000 0x100000>,
+		      <0x1c000000 0x4>, <0x1c013058 0x4>,
+		      <0x1c013060 0x4>, <0x1c0130f8 0x28>;
+		reg-names = "conn_gps_base", "conn_infra_base", "status_dummy_cr",
+			    "tia2_gps_on", "tia2_gps_rc_sel", "tia2_gps_debug";
+		interrupt-parent = <&cmf_gic>;
+		interrupts = <0 379 4 0>, <0 380 4 0>, <0 381 4 0>,
+			     <0 382 4 0>, <0 383 4 0>, <0 389 4 0>,
+			     <0 129 4 0>;
+		emi-connac-ver = <2>;
+		memory-region = <&gps_emi_candidate>;
+		b13b14-status-addr = <0x1c000008>;
+	};
+};

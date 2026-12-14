@@ -1,0 +1,12 @@
+[Unit]
+Description=CMF camera bridge (on-demand PipeWire node for the broker YUV lease)
+After=pipewire.service wireplumber.service
+BindsTo=pipewire.service
+
+[Service]
+ExecStart=/usr/local/libexec/cmf-camera-bridge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=pipewire.service

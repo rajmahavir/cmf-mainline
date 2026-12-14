@@ -19,12 +19,12 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 | Power | Battery fuel gauge and charging status; suspend (s2idle) is under test |
 | Storage | UFS; Linux root in a reserved file inside Android's `/data`, plus microSD |
 | Dual boot | optional Linux/Android boot menu from the same `boot_a` (Volume Down switches, Linux after 3 s) |
-| Sensors, clock | accelerometer (auto-rotation) and ambient light (auto-brightness); MT6685 RTC keeps time offline |
-| Camera | front camera, experimental: the hardware ISP gives GNOME Snapshot an upright 30 fps preview, photos and video with sound, and it survives locking, closing and long sessions; patches not published yet |
-| GPS, USB host | experimental: GPS through the phone's own receiver to GPSD/GeoClue; automatic USB role switching for a flash drive or hub; not published yet |
+| Sensors, clock | accelerometer (auto-rotation) and ambient light (auto-brightness); proximity, experimental (patch 0020); MT6685 RTC keeps time offline |
+| Camera | front camera, experimental: the hardware ISP gives GNOME Snapshot an upright 30 fps preview, photos and video with sound, and it survives locking, closing and long sessions; source in [camera/](camera/) |
+| GPS, USB host | experimental: GPS through the phone's own receiver to GPSD/GeoClue ([gps/](gps/)); automatic USB role switching for a flash drive or hub, phone-powered or charger-powered ([usb/](usb/)) |
 | Debug | USB serial root console (`ttyGS0`) from the very first boot |
 
-Missing: rear cameras, proximity, fingerprint, NFC. See [docs/status.md](docs/status.md).
+Missing: rear cameras, fingerprint, NFC. See [docs/status.md](docs/status.md).
 
 ## How it fits together
 
