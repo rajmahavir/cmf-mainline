@@ -1,0 +1,412 @@
+From 8c1412c4ba5573d8e380ecef3e63b439286d211b Mon Sep 17 00:00:00 2001
+From: CMF mainline <cmf-mainline@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 02:36:51 +0000
+Subject: [PATCH 21/22] clk: mediatek: pmdomain: MT6878 camera clocks and power
+ domains
+
+Add the MT6878 camera subsystem clock gates (camsys-main, including the
+RAW A and YUV A banks, and camsys-mraw) and a camera power controller
+with the CSI_RX, CAM_VCORE and CAM_MAIN domains under the MM infra
+domain of the display power controller.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/mediatek/Kconfig                  |   7 +
+ drivers/clk/mediatek/Makefile                 |   1 +
+ drivers/clk/mediatek/clk-mt6878-cam.c         | 192 ++++++++++++++++++
+ .../mediatek/mt6878-camera-pm-domains.h       |  69 +++++++
+ drivers/pmdomain/mediatek/mtk-pm-domains.c    |  38 ++++
+ .../dt-bindings/power/mediatek,mt6878-power.h |   3 +
+ 6 files changed, 310 insertions(+)
+ create mode 100644 drivers/clk/mediatek/clk-mt6878-cam.c
+ create mode 100644 drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h
+
+diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
+index 392f04937..a73344fd8 100644
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -381,6 +381,13 @@ config COMMON_CLK_MT6878
+ 	help
+ 	  This driver supports MediaTek MT6878 basic clocks.
+ 
++config COMMON_CLK_MT6878_CAM
++	tristate "Clock driver for MediaTek MT6878 camera gates"
++	depends on COMMON_CLK_MT6878 && OF
++	help
++	  Support the camera and SENINF gates with checks against the
++	  powered CAM_MAIN domain before accessing its gate registers.
++
+ config COMMON_CLK_MT6878_CCIF
+ 	tristate "Clock driver for MediaTek MT6878 CCIF (modem) gates"
+ 	depends on COMMON_CLK_MT6878
+diff --git a/drivers/clk/mediatek/Makefile b/drivers/clk/mediatek/Makefile
+index 75ab36ea6..cf7026d00 100644
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -39,6 +39,7 @@ obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-mm.o clk-mt6878-display-voter.o
+ obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-mm.o clk-mt6878-mdp.o clk-mt6878-display-voter.o clk-mt6878-display-gates.o
+ obj-$(CONFIG_COMMON_CLK_MT6878_GCE) += clk-mt6878-gce.o
+ obj-$(CONFIG_COMMON_CLK_MT6878_CCIF) += clk-mt6878-ccif.o
++obj-$(CONFIG_COMMON_CLK_MT6878_CAM) += clk-mt6878-cam.o
+ obj-$(CONFIG_COMMON_CLK_MT2701) += clk-mt2701.o
+ obj-$(CONFIG_COMMON_CLK_MT2701_AUDSYS) += clk-mt2701-aud.o
+ obj-$(CONFIG_COMMON_CLK_MT2701_BDPSYS) += clk-mt2701-bdp.o
+diff --git a/drivers/clk/mediatek/clk-mt6878-cam.c b/drivers/clk/mediatek/clk-mt6878-cam.c
+new file mode 100644
+index 000000000..320299923
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6878-cam.c
+@@ -0,0 +1,192 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2023 MediaTek Inc.
++ * Gate tables from NothingOSS a190c766b45d,
++ * drivers/clk/mediatek/clk-mt6878-cam.c:23–82 and 112–151.
++ */
++#include <dt-bindings/clock/mediatek,mt6878-clock.h>
++#include <linux/clk-provider.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of_clk.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++
++#define CAM_MAIN_PWR_CON 0x0e48
++#define CAM_MAIN_READY (BIT(0) | BIT(2) | BIT(3) | BIT(30) | BIT(31))
++#define CAM_MAIN_INACCESSIBLE (BIT(1) | BIT(4))
++#define CAM_GATE_STATUS 0x0
++#define CAM_GATE_SET 0x4
++#define CAM_GATE_CLEAR 0x8
++
++struct mt6878_cam_gate_desc {
++	const char *name;
++	const char *parent;
++	u8 bit;
++};
++
++struct mt6878_cam_clock_data {
++	const struct mt6878_cam_gate_desc *gates;
++	unsigned int count;
++};
++
++struct mt6878_cam_gate {
++	struct clk_hw hw;
++	struct device *dev;
++	struct regmap *spm;
++	void __iomem *base;
++	u32 mask;
++};
++
++static const struct mt6878_cam_gate_desc mt6878_cam_main_gates[CLK_CAM_M_NR_CLK] = {
++	[CLK_CAM_MAIN_LARB13] = { "cam_m_larb13", "cam_ck", 0 },
++	[CLK_CAM_MAIN_LARB14] = { "cam_m_larb14", "cam_ck", 1 },
++	[CLK_CAM_MAIN_LARB29] = { "cam_m_larb29", "cam_ck", 3 },
++	[CLK_CAM_MAIN_CAM] = { "cam_m_cam", "cam_ck", 4 },
++	[CLK_CAM_MAIN_CAM_MRAW] = { "cam_m_cam_mraw", "cam_ck", 8 },
++	[CLK_CAM_MAIN_CAMTG] = { "cam_m_camtg", "camtm_ck", 9 },
++	[CLK_CAM_MAIN_SENINF] = { "cam_m_seninf", "cam_ck", 10 },
++	[CLK_CAM_MAIN_CAM2MM0_GALS] = { "cam_m_cam2mm0_gals", "cam_ck", 16 },
++	[CLK_CAM_MAIN_CAM2MM1_GALS] = { "cam_m_cam2mm1_gals", "cam_ck", 17 },
++};
++
++static const struct mt6878_cam_gate_desc mt6878_cam_mraw_gates[CLK_CAM_MR_NR_CLK] = {
++	[CLK_CAM_MR_LARBX] = { "cam_mr_larbx", "cam_ck", 0 },
++	[CLK_CAM_MR_GALS] = { "cam_mr_gals", "cam_ck", 1 },
++};
++
++static const struct mt6878_cam_clock_data mt6878_cam_main_data = {
++	.gates = mt6878_cam_main_gates,
++	.count = ARRAY_SIZE(mt6878_cam_main_gates),
++};
++
++static const struct mt6878_cam_clock_data mt6878_cam_mraw_data = {
++	.gates = mt6878_cam_mraw_gates,
++	.count = ARRAY_SIZE(mt6878_cam_mraw_gates),
++};
++
++static int mt6878_cam_gate_check_power(struct mt6878_cam_gate *gate)
++{
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(gate->spm, CAM_MAIN_PWR_CON, &val);
++	if (ret)
++		return ret;
++	if ((val & (CAM_MAIN_READY | CAM_MAIN_INACCESSIBLE)) != CAM_MAIN_READY)
++		return -EHOSTDOWN;
++	return 0;
++}
++
++static int mt6878_cam_gate_prepare(struct clk_hw *hw)
++{
++	struct mt6878_cam_gate *gate = container_of(hw, struct mt6878_cam_gate, hw);
++	u32 val;
++	int ret;
++
++	ret = mt6878_cam_gate_check_power(gate);
++	if (ret)
++		return ret;
++	writel(gate->mask, gate->base + CAM_GATE_CLEAR);
++	ret = readl_poll_timeout(gate->base + CAM_GATE_STATUS, val, !(val & gate->mask), 2, 200);
++	if (ret)
++		writel(gate->mask, gate->base + CAM_GATE_SET);
++	return ret;
++}
++
++static void mt6878_cam_gate_unprepare(struct clk_hw *hw)
++{
++	struct mt6878_cam_gate *gate = container_of(hw, struct mt6878_cam_gate, hw);
++	u32 val;
++	int ret;
++
++	ret = mt6878_cam_gate_check_power(gate);
++	if (!ret) {
++		writel(gate->mask, gate->base + CAM_GATE_SET);
++		ret = readl_poll_timeout(gate->base + CAM_GATE_STATUS, val,
++					 val & gate->mask, 2, 200);
++	}
++	if (ret)
++		dev_err(gate->dev, "%s: failed to close camera gate: %d\n", clk_hw_get_name(hw), ret);
++}
++
++/* Do not read the gate bank from a clock dump or from disable-unused. */
++static const struct clk_ops mt6878_cam_gate_ops = {
++	.prepare = mt6878_cam_gate_prepare,
++	.unprepare = mt6878_cam_gate_unprepare,
++};
++
++static int mt6878_cam_clock_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	const struct mt6878_cam_clock_data *match = device_get_match_data(dev);
++	struct clk_hw_onecell_data *clocks;
++	struct mt6878_cam_gate *gates;
++	struct regmap *spm;
++	void __iomem *base;
++	unsigned int i;
++	int ret;
++
++	if (!match)
++		return -ENODEV;
++	spm = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,spm");
++	if (IS_ERR(spm))
++		return dev_err_probe(dev, PTR_ERR(spm), "missing SPM status regmap\n");
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++	clocks = devm_kzalloc(dev, struct_size(clocks, hws, match->count), GFP_KERNEL);
++	gates = devm_kcalloc(dev, match->count, sizeof(*gates), GFP_KERNEL);
++	if (!clocks || !gates)
++		return -ENOMEM;
++	clocks->num = match->count;
++
++	for (i = 0; i < match->count; i++) {
++		const struct mt6878_cam_gate_desc *desc = &match->gates[i];
++		struct clk_init_data init = {
++			.name = desc->name,
++			.ops = &mt6878_cam_gate_ops,
++			.parent_names = &desc->parent,
++			.num_parents = 1,
++			.flags = CLK_IGNORE_UNUSED,
++		};
++
++		if (!desc->name) {
++			clocks->hws[i] = ERR_PTR(-ENOENT);
++			continue;
++		}
++		gates[i].hw.init = &init;
++		gates[i].dev = dev;
++		gates[i].spm = spm;
++		gates[i].base = base;
++		gates[i].mask = BIT(desc->bit);
++		ret = devm_clk_hw_register(dev, &gates[i].hw);
++		if (ret)
++			return ret;
++		clocks->hws[i] = &gates[i].hw;
++	}
++	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clocks);
++}
++
++static const struct of_device_id mt6878_cam_clock_match[] = {
++	{ .compatible = "mediatek,mt6878-camsys-main", .data = &mt6878_cam_main_data },
++	{ .compatible = "mediatek,mt6878-camsys-mraw", .data = &mt6878_cam_mraw_data },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6878_cam_clock_match);
++
++static struct platform_driver mt6878_cam_clock_driver = {
++	.probe = mt6878_cam_clock_probe,
++	.driver = {
++		.name = "clk-mt6878-cam",
++		.of_match_table = mt6878_cam_clock_match,
++		.suppress_bind_attrs = true,
++	},
++};
++module_platform_driver(mt6878_cam_clock_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6878 on-demand camera clocks");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h b/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h
+new file mode 100644
+index 000000000..1b0b37728
+--- /dev/null
++++ b/drivers/pmdomain/mediatek/mt6878-camera-pm-domains.h
+@@ -0,0 +1,69 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* MT6878 camera domains from NothingOSS, device-modules commit a190c766b45d. */
++#ifndef __PMDOMAIN_MEDIATEK_MT6878_CAMERA_PM_DOMAINS_H
++#define __PMDOMAIN_MEDIATEK_MT6878_CAMERA_PM_DOMAINS_H
++
++#include <dt-bindings/power/mediatek,mt6878-power.h>
++#include "mtk-pm-domains.h"
++
++/*
++ * drivers/soc/mediatek/mtk-scpsys-mt6878.c:53–60, 223–237,
++ * 266–276, 339–343 and 392–395. mtk-scpsys.c:90–92, 200–214 and
++ * 1673–1683 supply the PWR_CON acknowledgements and the domain supply.
++ * The Android DT connects cam-vcore-supply to MT6319 sid 6 BUCK1.
++ */
++#define CAM_COLD_OFF (MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_REQUIRE_OFF)
++
++static const struct scpsys_domain_data mt6878_camera_domains[] = {
++	[MT6878_POWER_DOMAIN_CSI_RX] = {
++		.name = "csi-rx",
++		.ctl_offs = 0x0e9c,
++		.pwr_sta_offs = 0x0e9c,
++		.pwr_sta2nd_offs = 0x0e9c,
++		.sta_mask = BIT(30),
++		.sta2nd_mask = BIT(31),
++		.caps = CAM_COLD_OFF,
++	},
++	[MT6878_POWER_DOMAIN_CAM_VCORE] = {
++		.name = "cam-vcore",
++		.ctl_offs = 0x0e5c,
++		.pwr_sta_offs = 0x0e5c,
++		.pwr_sta2nd_offs = 0x0e5c,
++		.sta_mask = BIT(30),
++		.sta2nd_mask = BIT(31),
++		.caps = CAM_COLD_OFF | MTK_SCPD_DOMAIN_SUPPLY,
++		.bp_cfg = {
++			BUS_PROT_WR_IGN(INFRA, BIT(31), 0x0c14, 0x0c18, 0x0c1c),
++			BUS_PROT_WR_IGN(INFRA, BIT(9) | BIT(10), 0x0c24, 0x0c28, 0x0c2c),
++		},
++	},
++	[MT6878_POWER_DOMAIN_CAM_MAIN] = {
++		.name = "cam-main",
++		.ctl_offs = 0x0e48,
++		.pwr_sta_offs = 0x0e48,
++		.pwr_sta2nd_offs = 0x0e48,
++		.sta_mask = BIT(30),
++		.sta2nd_mask = BIT(31),
++		.sram_pdn_bits = BIT(8),
++		.sram_pdn_ack_bits = BIT(12),
++		.caps = CAM_COLD_OFF,
++		.bp_cfg = {
++			BUS_PROT_WR_IGN(INFRA, BIT(29), 0x0c14, 0x0c18, 0x0c1c),
++			BUS_PROT_WR_IGN(INFRA, BIT(30), 0x0c14, 0x0c18, 0x0c1c),
++		},
++	},
++};
++
++static enum scpsys_bus_prot_block mt6878_camera_bus_prot_blocks[] = {
++	BUS_PROT_BLOCK_INFRA,
++};
++
++static const struct scpsys_soc_data mt6878_camera_scpsys_data = {
++	.domains_data = mt6878_camera_domains,
++	.num_domains = ARRAY_SIZE(mt6878_camera_domains),
++	.bus_prot_blocks = mt6878_camera_bus_prot_blocks,
++	.num_bus_prot_blocks = ARRAY_SIZE(mt6878_camera_bus_prot_blocks),
++	.type = SCPSYS_MTCMOS_TYPE_DIRECT_CTL,
++};
++
++#endif
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index df19d2830..a4ddac611 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -26,6 +26,7 @@
+ #include "mt6735-pm-domains.h"
+ #include "mt6795-pm-domains.h"
+ #include "mt6878-pm-domains.h"
++#include "mt6878-camera-pm-domains.h"
+ #include "mt6878-display-pm-domains.h"
+ #include "mt6893-pm-domains.h"
+ #include "mt8167-pm-domains.h"
+@@ -2078,6 +2079,10 @@ static const struct of_device_id scpsys_of_match[] = {
+ 		.compatible = "mediatek,mt6795-power-controller",
+ 		.data = &mt6795_scpsys_data,
+ 	},
++	{
++		.compatible = "mediatek,mt6878-camera-power-controller",
++		.data = &mt6878_camera_scpsys_data,
++	},
+ 	{
+ 		.compatible = "mediatek,mt6878-display-power-controller",
+ 		.data = &mt6878_display_scpsys_data,
+@@ -2141,6 +2146,30 @@ static const struct of_device_id scpsys_of_match[] = {
+ 	{ }
+ };
+ 
++static int scpsys_link_mt6878_camera_parent(struct device_node *np)
++{
++	struct of_phandle_args parent;
++	struct of_phandle_args child = {
++		.np = np,
++		.args_count = 1,
++		.args[0] = MT6878_POWER_DOMAIN_CAM_VCORE,
++	};
++	int ret;
++
++	/* Link to the existing display provider without attaching or waking it. */
++	ret = of_parse_phandle_with_args(np, "mediatek,mm-infra-domain",
++					"#power-domain-cells", 0, &parent);
++	if (ret)
++		return ret;
++	if (parent.args_count != 1 || parent.args[0] != MT6878_POWER_DOMAIN_MM_INFRA ||
++	    !of_device_is_compatible(parent.np, "mediatek,mt6878-display-power-controller"))
++		ret = -EINVAL;
++	else
++		ret = of_genpd_add_subdomain(&parent, &child);
++	of_node_put(parent.np);
++	return ret;
++}
++
+ static int scpsys_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -2232,6 +2261,15 @@ static int scpsys_probe(struct platform_device *pdev)
+ 		goto err_cleanup_domains;
+ 	}
+ 
++	if (soc == &mt6878_camera_scpsys_data) {
++		ret = scpsys_link_mt6878_camera_parent(np);
++		if (ret) {
++			of_genpd_del_provider(np);
++			dev_err_probe(dev, ret, "could not link CAM_VCORE to MM_INFRA\n");
++			goto err_cleanup_domains;
++		}
++	}
++
+ 	return 0;
+ 
+ err_cleanup_domains:
+diff --git a/include/dt-bindings/power/mediatek,mt6878-power.h b/include/dt-bindings/power/mediatek,mt6878-power.h
+index f97094580..ce9d2b261 100644
+--- a/include/dt-bindings/power/mediatek,mt6878-power.h
++++ b/include/dt-bindings/power/mediatek,mt6878-power.h
+@@ -6,5 +6,8 @@
+ #define MT6878_POWER_DOMAIN_AUDIO 2
+ #define MT6878_POWER_DOMAIN_MM_INFRA 7
+ #define MT6878_POWER_DOMAIN_DISP 8
++#define MT6878_POWER_DOMAIN_CSI_RX 3
++#define MT6878_POWER_DOMAIN_CAM_VCORE 10
++#define MT6878_POWER_DOMAIN_CAM_MAIN 13
+ 
+ #endif
+-- 
+2.43.0
+

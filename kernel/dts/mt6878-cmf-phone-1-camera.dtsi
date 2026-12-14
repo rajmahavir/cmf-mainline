@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * CMF Phone 1 camera: front GC16B3C sensor, CSI receiver (SENINF), camera
+ * clocks and power domains, the RAW A topology and the display IOMMU bank
+ * used for camera DMA. Matches kernel patches 0021 and 0022.
+ *
+ * Not included: mediatek,csi-efuse on the SENINF node. It is the factory
+ * CSI trim of one handset; read your own from the phone (camera/README.md)
+ * and add it to &{/soc@0/seninf@1a00e000} locally.
+ */
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+
+/ {
+	camera_dovdd: regulator-camera-dovdd {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-dovdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&cmf_md_pio 23 0>;
+		enable-active-high;
+	};
+
+	camera_front_dvdd: regulator-camera-front-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-front-dvdd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&cmf_md_pio 20 0>;
+		enable-active-high;
+	};
+
+	camera_front_avdd: regulator-camera-front-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-front-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&cmf_md_pio 19 0>;
+		enable-active-high;
+	};
+
+	regulator-camera-depth-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-depth-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&cmf_md_pio 28 0>;
+		enable-active-high;
+	};
+};
+
+&{/reserved-memory} {
+	camera_pool: camera@60000000 {
+		reg = <0 0x60000000 0 0x00800000>;
+		no-map;
+	};
+};
+
+&cmf_md_pio {
+	camera_front_mclk_off: camera-front-mclk-off {
+		pins {
+			pinmux = <0x6000>; /* GPIO96 */
+			input-enable;
+			drive-strength = <4>;
+		};
+	};
+
+	camera_front_mclk_on: camera-front-mclk-on {
+		pins {
+			pinmux = <0x6001>; /* GPIO96, CMMCLK4 */
+			drive-strength = <6>;
+		};
+	};
+};
+
+&{/soc@0/i2c@11c23000} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	camera@10 {
+		compatible = "galaxycore,gc16b3c";
+		reg = <0x10>;
+
+		/* MT6878 CAMTG5 mux and its 192 MHz / 8 parent. */
+		clocks = <&cmf_md_topckgen 11>;
+		clock-names = "xclk";
+		assigned-clocks = <&cmf_md_topckgen 11>;
+		assigned-clock-parents = <&cmf_md_topckgen 133>;
+		pinctrl-names = "default", "mclk-active";
+		pinctrl-0 = <&camera_front_mclk_off>;
+		pinctrl-1 = <&camera_front_mclk_on>;
+
+		reset-gpios = <&cmf_md_pio 24 1>;
+		avdd-supply = <&camera_front_avdd>;
+		dvdd-supply = <&camera_front_dvdd>;
+		dovdd-supply = <&camera_dovdd>;
+
+		port {
+			camera_front_out: endpoint {
+				remote-endpoint = <&seninf_port0_in>;
+				bus-type = <4>; /* MIPI CSI-2 D-PHY */
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <350400000>;
+			};
+		};
+	};
+};
+
+&{/soc@0/spmi@1cc04000} {
+	pmic@6 {
+		compatible = "nothing,tetris-mt6319-vmm";
+		reg = <6 0>;
+		mediatek,spm = <&cmf_gpu_spm>;
+
+		regulators {
+			camera_vmm: buck1 {
+				regulator-name = "mt6319-vmm-buck1";
+			};
+		};
+	};
+};
+
+&cmf_gpu_spm {
+	camera_domains: camera-power-controller {
+		compatible = "mediatek,mt6878-camera-power-controller";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+		access-controllers = <&cmf_infra_ao>;
+		mediatek,mm-infra-domain = <&{/soc@0/syscon@1c001000/display-power-controller} 7>;
+
+		power-domain@3 {
+			reg = <3>; /* CSI_RX */
+			#power-domain-cells = <0>;
+		};
+
+		power-domain@a {
+			reg = <MT6878_POWER_DOMAIN_CAM_VCORE>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <0>;
+			domain-supply = <&camera_vmm>;
+
+			power-domain@d {
+				reg = <MT6878_POWER_DOMAIN_CAM_MAIN>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <0>;
+				/* The CAM selector and eight subsystem gates in stock order. */
+				clocks = <&cmf_md_topckgen CLK_TOP_CAM_SEL>,
+					 <&camera_main_clocks CLK_CAM_MAIN_CAM2MM0_GALS>,
+					 <&camera_main_clocks CLK_CAM_MAIN_CAM2MM1_GALS>,
+					 <&camera_main_clocks CLK_CAM_MAIN_LARB13>,
+					 <&camera_main_clocks CLK_CAM_MAIN_LARB14>,
+					 <&camera_main_clocks CLK_CAM_MAIN_LARB29>,
+					 <&camera_main_clocks CLK_CAM_MAIN_CAM_MRAW>,
+					 <&camera_mraw_clocks 1>, <&camera_mraw_clocks 0>;
+				clock-names = "cam", "cam_main-0", "cam_main-1", "cam_main-2",
+					      "cam_main-3", "cam_main-4", "cam_main-5",
+					      "cam_main-6", "cam_main-7";
+
+				power-domain@e {
+					reg = <MT6878_POWER_DOMAIN_CAM_RAWA>;
+					#power-domain-cells = <0>;
+					clocks = <&camera_main_clocks CLK_CAM_MAIN_CAM_SUBA>,
+						 <&camera_main_clocks CLK_CAM_MAIN_RAWA_RAW2MM_GALS>,
+						 <&camera_main_clocks CLK_CAM_MAIN_RAWA_YUV2RAW2MM_GALS>,
+						 <&camera_main_clocks CLK_CAM_MAIN_RAWA_LARBX>,
+						 <&camera_main_clocks CLK_CAM_MAIN_YUVA_LARBX>;
+					clock-names = "cam_suba-0", "cam_suba-1", "cam_suba-2",
+						      "cam_suba-3", "cam_suba-4";
+				};
+			};
+		};
+	};
+};
+
+&{/soc@0} {
+	/* MAIN, RAW A and YUV A clock banks of one supplier, legacy clock IDs. */
+	camera_main_clocks: clock-controller@1a000000 {
+		compatible = "mediatek,mt6878-camsys-main";
+		reg = <0x1a000000 0x1000>, <0x1a04f000 0x1000>, <0x1a06f000 0x1000>;
+		reg-names = "main", "rawa", "yuva";
+		#clock-cells = <1>;
+		mediatek,spm = <&cmf_gpu_spm>;
+	};
+
+	camera_mraw_clocks: clock-controller@1a170000 {
+		compatible = "mediatek,mt6878-camsys-mraw";
+		reg = <0x1a170000 0x1000>;
+		#clock-cells = <1>;
+		mediatek,spm = <&cmf_gpu_spm>;
+	};
+
+	seninf@1a00e000 {
+		compatible = "mediatek,mt6878-seninf";
+		reg = <0x1a00e000 0x18000>, <0x11c80000 0x30000>;
+		reg-names = "base", "ana-rx";
+		power-domains = <&camera_domains MT6878_POWER_DOMAIN_CAM_MAIN>,
+				<&camera_domains 3>;
+		power-domain-names = "cam-main", "csi-rx";
+		mediatek,spm = <&cmf_gpu_spm>;
+		vmm-supply = <&camera_vmm>;
+		clocks = <&camera_main_clocks CLK_CAM_MAIN_SENINF>,
+			 <&camera_main_clocks CLK_CAM_MAIN_CAM>,
+			 <&camera_main_clocks CLK_CAM_MAIN_CAMTG>,
+			 <&cmf_md_topckgen 34>, <&cmf_md_topckgen 35>,
+			 <&cmf_md_topckgen 36>, <&cmf_md_topckgen 37>,
+			 <&cmf_md_topckgen CLK_TOP_CAMTM_SEL>;
+		clock-names = "clk_cam_seninf", "clk_cam_cam", "clk_cam_camtg",
+			      "clk_top_seninf", "clk_top_seninf1", "clk_top_seninf2",
+			      "clk_top_seninf3", "clk_top_camtm";
+
+		port {
+			seninf_port0_in: endpoint {
+				remote-endpoint = <&camera_front_out>;
+				bus-type = <4>;
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+	};
+
+	/* Display IOMMU bank 0, shared with the camera DMA window. */
+	camera_iommu_bank: iommu-bank@1e802000 {
+		compatible = "nothing,cmf-mt6878-disp-iommu-bank0";
+		reg = <0x1e802000 0x1000>;
+		interrupts = <0 278 4 0>;
+		power-domains = <&{/soc@0/syscon@1c001000/display-power-controller} 7>;
+	};
+
+	camera@1a104000 {
+		compatible = "nothing,cmf-mt6878-camsv-e";
+		reg = <0x1a104000 0x1000>;
+		memory-region = <&camera_pool>;
+	};
+
+	/* Topology only: these stay disabled until a driver owns PM and fabric. */
+	camera_vcore_common: smi-sub-common@1b203000 {
+		compatible = "mediatek,mt6878-smi-sub-common";
+		reg = <0x1b203000 0x1000>;
+		mediatek,common-id = <31>;
+		power-domains = <&camera_domains MT6878_POWER_DOMAIN_CAM_VCORE>;
+		status = "disabled";
+	};
+
+	camera_cam_common: smi-sub-common@1a005000 {
+		compatible = "mediatek,mt6878-smi-sub-common";
+		reg = <0x1a005000 0x1000>;
+		mediatek,common-id = <16>;
+		mediatek,smi-supply = <&camera_vcore_common 0>;
+		power-domains = <&camera_domains MT6878_POWER_DOMAIN_CAM_MAIN>;
+		status = "disabled";
+	};
+
+	camera_larb16: smi-larb@1a026000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0x1a026000 0x1000>;
+		mediatek,larb-id = <16>;
+		mediatek,smi-supply = <&camera_cam_common 0>;
+		power-domains = <&camera_domains MT6878_POWER_DOMAIN_CAM_RAWA>;
+		clocks = <&camera_main_clocks CLK_CAM_MAIN_CAM_SUBA>,
+			 <&camera_main_clocks CLK_CAM_MAIN_RAWA_RAW2MM_GALS>,
+			 <&camera_main_clocks CLK_CAM_MAIN_RAWA_LARBX>;
+		clock-names = "apb", "smi", "gals0";
+		status = "disabled";
+	};
+
+	rawa@1a030000 {
+		compatible = "nothing,cmf-mt6878-rawa";
+		reg = <0x1a030000 0x8000>, <0x1a038000 0x8000>;
+		reg-names = "outer", "inner";
+		interrupt-parent = <&cmf_gic>;
+		interrupts = <0 136 4 0>;
+		power-domains = <&camera_domains MT6878_POWER_DOMAIN_CAM_RAWA>;
+		clocks = <&camera_main_clocks CLK_CAM_MAIN_CAM>,
+			 <&camera_main_clocks CLK_CAM_MAIN_CAMTG>,
+			 <&camera_main_clocks CLK_CAM_MAIN_CAM2MM0_GALS>,
+			 <&camera_main_clocks CLK_CAM_MAIN_CAM2MM1_GALS>,
+			 <&camera_main_clocks CLK_CAM_MAIN_CAM_SUBA>,
+			 <&camera_main_clocks CLK_CAM_MAIN_RAWA_LARBX>,
+			 <&camera_main_clocks CLK_CAM_MAIN_RAWA_CAM>,
+			 <&camera_main_clocks CLK_CAM_MAIN_RAWA_CAMTG>,
+			 <&cmf_md_topckgen CLK_TOP_CAM_SEL>,
+			 <&cmf_md_topckgen CLK_TOP_CAMTG_SEL>,
+			 <&cmf_md_topckgen CLK_TOP_CAMTM_SEL>;
+		clock-names = "cam", "camtg", "cam2mm0-gals", "cam2mm1-gals",
+			      "cam-suba", "rawa-larbx", "rawa-cam", "rawa-camtg",
+			      "top-cam", "top-camtg", "top-camtm";
+		mediatek,cam-mux = <0x22>;
+		mediatek,larb = <&camera_larb16>;
+		mediatek,display-iommu-bank = <&camera_iommu_bank>;
+		mediatek,larb-port-ids = <0x200 0x201 0x202 0x204 0x205 0x207
+					 0x208 0x20a 0x20b 0x20c 0x20e 0x20f>;
+		status = "disabled";
+	};
+};

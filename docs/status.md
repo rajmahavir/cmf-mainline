@@ -1,6 +1,6 @@
 # Hardware status
 
-State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0020) build everything below except the camera, GPS and USB host mode. Those run on the Stage 105 development images (104i–104k, now 104k-usb2); their source is in [camera/](../camera/), [gps/](../gps/) and [usb/](../usb/), and a few kernel-tree pieces for the camera are still to be split into patches. "Works" means it was used, not just probed.
+State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, booted from the internal root. The published patches (0001–0022) build everything below except the camera ISP modules, GPS and USB host mode. Those run on the Stage 105 development images (104i–104k, now 104k-usb2); their source is in [camera/](../camera/), [gps/](../gps/) and [usb/](../usb/). The camera clocks, power domains, display IOMMU camera windows and device tree are in patches 0021–0022 and `kernel/dts/mt6878-cmf-phone-1-camera.dts`. "Works" means it was used, not just probed.
 
 | Component | Status | Notes |
 |---|---|---|

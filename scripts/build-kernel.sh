@@ -105,8 +105,12 @@ make -C linux O="$WORK/out" ARCH=arm64 LLVM=1 LOCALVERSION=+ olddefconfig
 make -C linux O="$WORK/out" ARCH=arm64 LLVM=1 LOCALVERSION=+ -j"$(nproc)" Image
 DTC=${DTC:-$(command -v dtc || echo "$WORK/out/scripts/dtc/dtc")}
 "$DTC" -q -I dts -O dtb -o out/cmf-phone-1.dtb "$REPO/kernel/dts/mt6878-cmf-phone-1.dts"
+# Same DT plus the camera nodes (patches 0021-0022); needs cpp for dt-bindings.
+${CPP:-cpp} -nostdinc -undef -x assembler-with-cpp -P -I linux/include -I "$REPO/kernel/dts" \
+    "$REPO/kernel/dts/mt6878-cmf-phone-1-camera.dts" > out/cmf-phone-1-camera.pp.dts
+"$DTC" -q -I dts -O dtb -o out/cmf-phone-1-camera.dtb out/cmf-phone-1-camera.pp.dts
 
 echo
 echo "kernel release: $(cat out/include/config/kernel.release)"
-sha256sum out/arch/arm64/boot/Image out/cmf-phone-1.dtb
+sha256sum out/arch/arm64/boot/Image out/cmf-phone-1.dtb out/cmf-phone-1-camera.dtb
 echo "Next: scripts/build-boot-image.py (docs/guide/03-boot-image.md)"
