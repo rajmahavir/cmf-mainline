@@ -35,3 +35,29 @@ jobs:
           name: cmf-gpu-mesa-${{ matrix.profile }}
           path: out/gpu-mesa/
           retention-days: 30
+
+  # Builds from main are published as the "gpu-mesa" prerelease, which
+  # gpu/bench/run-ab.sh downloads on the phone.
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the gpu-mesa prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          notes="Mesa builds for the CMF Phone 1 GPU from ${GITHUB_SHA}. See gpu/README.md."
+          gh release view gpu-mesa >/dev/null 2>&1 ||
+            gh release create gpu-mesa --prerelease --target "$GITHUB_SHA" \
+              --title "CMF GPU Mesa builds" --notes "$notes"
+          gh release edit gpu-mesa --notes "$notes"
+          gh release upload gpu-mesa dist/* --clobber
