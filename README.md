@@ -65,7 +65,7 @@ Start at [docs/guide/README.md](docs/guide/README.md).
 | `kernel/patches/` | Kernel patch series against [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) `12f2e9f04` |
 | `kernel/config-7.2.0-cmf`, `kernel/dts/` | kernel config and the device tree |
 | `initramfs/` | `/init` (USB serial shell, internal-root crash guard, journaled root) and its QEMU tests |
-| `boot/` | the boot shim and LK modem-record helper (source + tiny prebuilt) |
+| `boot/` | the boot shim, LK modem-record helper (source + tiny prebuilt) and the one-time Android [selector](boot/selector/) |
 | `scripts/` | `build-kernel.sh`, `build-boot-image.py` |
 | `rootfs/` | rootfs build script, package list and the CMF systemd units/scripts (`overlay/`) |
 | `drivers-oot/` | out-of-tree drivers: MediaTek connectivity patches (Wi-Fi/BT), display IOMMU, Kinibi TEE, test modules |

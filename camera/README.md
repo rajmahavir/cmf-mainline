@@ -12,10 +12,10 @@ The front GC16B3C camera through the MT6878 hardware ISP, as it runs on the 104k
 
 ## Build and install
 
-1. Kernel: build the patched kernel (`scripts/build-kernel.sh`) with `kernel/display-iommu/mt6878-disp-iommu.c` in `drivers/pmdomain/mediatek/`. Build `kernel/isp` and `kernel/clk` as external modules against that tree (`make -C <kernel out> M=$PWD modules`). `clk-mt6878-cam.c` expects `mt6878-cam-vcore-gate.h` under `include/linux/clk/` and the clock IDs header under `include/dt-bindings/clock/`.
+1. Kernel: build the patched kernel (`scripts/build-kernel.sh`); patches 0021–0022 add the camera clocks, power domains and display IOMMU camera windows, and boot `out/cmf-phone-1-camera.dtb`. Build `kernel/isp` and `kernel/clk` as external modules against that tree (`make -C <kernel out> M=$PWD modules`). `clk-mt6878-cam.c` expects `mt6878-cam-vcore-gate.h` under `include/linux/clk/` and the clock IDs header under `include/dt-bindings/clock/`.
 2. Bridge, on the phone: `userspace/build.sh`, then `sudo userspace/install.sh`.
 3. The broker and gate only admit boot images listed in `/etc/cmf-camera/approved-boots` (root, 0600, one `sha256 name modes` line per qualified image). Qualify a new image with the F2 tests before adding its line.
 
-The camera DT nodes and the display IOMMU header (`include/linux/soc/mediatek/mt6878-disp-iommu.h`) still live in the 104k build tree; they will follow as numbered kernel patches.
+The camera DT nodes are in `kernel/dts/mt6878-cmf-phone-1-camera.dtsi` and the display IOMMU header (`include/linux/soc/mediatek/mt6878-disp-iommu.h`) is in patch 0022. The DT leaves out `mediatek,csi-efuse`, the factory CSI trim of one handset: read your own phone's value and add it to the SENINF node locally.
 
 No calibration data, register dumps or captured frames are included. The ISP takes its stock start-up words from Nothing's GPL camera driver; `am33-private.h` holds only hashes of the private stock words, not the values.

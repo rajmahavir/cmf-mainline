@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * CMF Phone 1 with the camera nodes. Needs the C preprocessor and the
+ * patched kernel's include/ for the dt-bindings headers; see
+ * scripts/build-kernel.sh. The default mt6878-cmf-phone-1.dts is unchanged.
+ */
+#include "mt6878-cmf-phone-1.dts"
+#include "mt6878-cmf-phone-1-camera.dtsi"

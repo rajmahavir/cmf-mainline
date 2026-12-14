@@ -60,7 +60,7 @@ ready() {
     [[ -n $(ip -4 -o addr show dev wlan0 scope global) &&
        -n $(ip -4 route show default dev wlan0) ]] || return 1
     timeout 6 mmcli -m any -K | grep -qi '5gnr' || return 1
-    timeout 6 nmcli -t -f NAME connection show --active | grep -qx 'CMF Jio' || return 1
+    timeout 6 nmcli -t -f TYPE connection show --active | grep -qx '802-11-wireless' || return 1
     pgrep -u 1000 -x phosh >/dev/null
 }
 
