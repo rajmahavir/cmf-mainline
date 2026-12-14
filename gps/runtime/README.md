@@ -26,7 +26,7 @@ The receiver runs continuously on Linux and consumes battery. To stop it for pri
 
 Previous selector SHA-256 `b2795bb484ed94218c3b54b6d871c3bfa1d16a1f577f176e050d72f7789937db` at cmf-mainline/images/stage105-selector/boot.img. The GPS image is in the sibling stage105-gps-selector directory. Only restore the expected slot and verified phone serial. The PC selector checks the hash, so update its BOOT pin when rolling back. The GPS unit skips a boot without the GPS DT node.
 
-For a full Linux rollback, disable and stop cmf-mnld and cmf-geo, stop gpsd and cmf-gps-feed, remove only the CMF GPSD override and GeoClue drop-in, reload systemd and restart GeoClue. The normal launcher matches /root/cmf-gps-1213/chrome-before. Remove /usr/local/bin/cmf-gps-chrome and /usr/local/share/applications/cmf-gps-chrome.desktop to remove the separate GPS app. The prior desktop location switch was off. The GPSD package and socket were installed as part of this deployment.
+For a full Linux rollback, disable and stop cmf-mnld and cmf-geo, stop gpsd and cmf-gps-feed, remove only the CMF GPSD override and GeoClue drop-in, reload systemd and restart GeoClue. The normal launcher matches /opt/cmf-gps/google-chrome-mobile.before. Remove /usr/local/bin/cmf-gps-chrome and /usr/local/share/applications/cmf-gps-chrome.desktop to remove the separate GPS app. The prior desktop location switch was off. The GPSD package and socket were installed as part of this deployment.
 
 ## Test tooling
 
