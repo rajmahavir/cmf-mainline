@@ -46,3 +46,11 @@ systemd-run --unit=cmf-isotest --collect --property=RuntimeMaxSec=220 --property
 Results with simulated NMEA through the installed adapters and GPSD, GeoClue and Chrome included two positions about 111 m apart, 0.0 m separation between browser and GPSD at both, unavailable after a pause and recovery when resumed. The denied-permission run reported permission denied. These are software checks only. No outdoor accuracy measurement is implied.
 
 To check real GPS locally run browser-check.py on the phone and pass the printed loopback URL as the sole argument to /usr/local/bin/cmf-gps-chrome as the desktop user. Approve the location prompt. Stop the check server after use. The browser helper uses python3-dbus. Include gps-chrome.py, cmf-gps-chrome.desktop and stop.py in the runtime staging directory and checksums for reinstalls. Do not stage lab scripts or simulator in the runtime.
+
+## Helpers the sandbox needs
+
+`control.sh` copies three helpers next to `bionic-root.sh`. Their sources are here:
+
+- `lpmeta.py`: reads the super partition's layout so `vendor_a` and `system_a` can be mapped read-only.
+- `propshim.c` → `libpropshim.so`: serves Android properties from `/cmf/props` inside the sandbox. Build: `clang --target=aarch64-linux-android34 -nostdlib -shared -fPIC -fuse-ld=lld -O2 -o libpropshim.so propshim.c`.
+- `gnss-acquisition.c` → `libgnss-acquisition.so`: skips the stock receiver's automatic restart. Build on the phone: `gcc -shared -nostdlib -fno-stack-protector -fPIC -O2 -Wl,--hash-style=both -o libgnss-acquisition.so gnss-acquisition.c`.
