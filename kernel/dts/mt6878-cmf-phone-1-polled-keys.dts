@@ -484,6 +484,22 @@
 				line-name = "touch-dvdd";
 			};
 
+			fingerprint-default {
+				phandle = <0x5f1>;
+
+				pins-spi {
+					/* GPIO60-63: SPI1 CLK, CSB, MO, MI (function 2), used by the TEE */
+					pinmux = <0x3c02 0x3d02 0x3e02 0x3f02>;
+				};
+
+				pins-irq {
+					/* GPIO18 / EINT18, sensor interrupt */
+					pinmux = <0x1200>;
+					input-enable;
+					bias-disable;
+				};
+			};
+
 			key-default {
 				phandle = <0x27>;
 
@@ -656,6 +672,22 @@
 			compatible = "mediatek,mt6878-hwv", "syscon";
 			reg = <0x10320000 0x2000>;
 			phandle = <0x15>;
+		};
+
+		fingerprint {
+			compatible = "nothing,tetris-goodix-fp";
+			vfp-supply = <0x5f0>;
+			/* GPIO73, low holds the sensor in reset */
+			reset-gpios = <0x16 0x49 0x01>;
+			interrupt-parent = <0x16>;
+			/* GPIO18, rising edge */
+			interrupts = <0x12 0x01>;
+			/* pericfg-ao SPI1 gate, topckgen SPI1 mux */
+			clocks = <0x18 0x0a 0x1a 0x0f>;
+			clock-names = "spi", "sel";
+			pinctrl-names = "default";
+			pinctrl-0 = <0x5f1>;
+			status = "okay";
 		};
 
 		serial@11001000 {
@@ -1234,6 +1266,14 @@
 						regulator-max-microvolt = <0x2dc6c0>;
 						regulator-enable-ramp-delay = <0x2a8>;
 						phandle = <0x402>;
+					};
+
+					vfp {
+						regulator-name = "mt6369_vfp";
+						regulator-min-microvolt = <0x325aa0>;
+						regulator-max-microvolt = <0x325aa0>;
+						regulator-enable-ramp-delay = <0x2a8>;
+						phandle = <0x5f0>;
 					};
 
 					vmch-eint-low {
