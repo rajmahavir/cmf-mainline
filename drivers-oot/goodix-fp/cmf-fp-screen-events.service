@@ -1,0 +1,10 @@
+[Unit]
+Description=Forward screen on/off to the fingerprint HAL (CMF Phone 1)
+After=systemd-modules-load.service
+
+[Service]
+ExecStart=/usr/local/sbin/cmf-fp-screen-events
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

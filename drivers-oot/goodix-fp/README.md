@@ -14,12 +14,19 @@ Phosh can unlock with a fingerprint.
 | Piece | Where |
 |---|---|
 | MT6369 VFP 3.3 V supply | `kernel/patches/0021-regulator-mt636x-rf-add-the-MT6369-VFP-LDO.patch` |
-| Supply, pins and sensor node | `kernel/dts/mt6878-cmf-phone-1*.dts` (`fingerprint`, `vfp`, `fingerprint-default`) |
+| Supply, pins and sensor node | `kernel/dts/mt6878-cmf-phone-1*.dts` (`fingerprint`, `vfp`, `fingerprint-default`), checked against the phone's own DTBO |
 | Board-control driver, `/dev/goodix_fp` | `cmf_goodix_fp.c`, `cmf_goodix_fp.h` (same ioctls and netlink 29 as the stock HAL expects) |
-| Bring-up tool | `gf-ctl.c` |
+| Bring-up tool | `gf-ctl.c` (`on`, `off`, `reset`, `listen`) |
+| M1 report of the vendor stack | `m1-inventory.sh` (read-only) |
+| M2 test | `m2-test.sh` |
+| Screen on/off for the HAL (M3 on) | `cmf-fp-screen-events` and its `.service` |
 | Container support | `kernel/config-7.2.0-cmf`: binderfs, DMA-BUF heaps |
 
 No vendor source or binaries are in this repository.
+
+Like stock, the driver powers the sensor and its SPI clock at probe and keeps
+them on, because the Goodix trusted app may talk to the sensor before the HAL
+asks for power. `power_at_probe=0` leaves it off for testing.
 
 ## Build
 
@@ -28,26 +35,40 @@ make -C ~/cmf-build/linux O=~/cmf-build/out ARCH=arm64 LLVM=1 M=$PWD modules
 ```
 
 Build it against the same `out/` tree as the boot image, so module signing
-and symbol versions match. On the phone: `cc -O2 -Wall -o gf-ctl gf-ctl.c`.
+and symbol versions match.
 
-## M2 test on the phone
+## One-shot phone test (M1 + M2)
 
 Android is not touched. Only `boot_a` is flashed, with the owner's OK for the
-exact image.
+exact image, and Android still boots from the boot menu (it uses LK's own
+device tree, not this one).
 
-1. Build the kernel and DTB from this branch and flash `boot_a`.
-2. `sudo insmod cmf_goodix_fp.ko` and check `dmesg | grep -i goodix`.
-3. `ls -l /dev/goodix_fp` and `cat /sys/class/misc/goodix_fp/state`.
-4. `sudo ./gf-ctl reset`: power, clock and a reset pulse, then off again.
-5. `sudo ./gf-ctl on` in one shell, then in another:
-   `sudo cat /sys/kernel/debug/regulator/regulator_summary | grep -i vfp`
-   shows the supply on at 3.3 V.
-6. `sudo ./gf-ctl listen` and touch the sensor area: each touch should print
-   `event 1 (irq)`, and `irq_count` in `state` goes up.
+On the Mac:
 
-M2 passes when steps 2 to 6 work and the phone still boots Android normally.
+```
+scripts/build-kernel.sh ~/cmf-build            # from this branch
+# build boot.img as in docs/guide/03-boot-image.md, keep the old one
+fastboot getvar current-slot                   # a
+fastboot getvar is-userspace                   # no
+fastboot flash boot_a ~/cmf-build/boot.img && fastboot reboot
+make -C ~/cmf-build/linux O=~/cmf-build/out ARCH=arm64 LLVM=1 M=$PWD/drivers-oot/goodix-fp modules
+scp -r drivers-oot/goodix-fp gps/runtime/lpmeta.py phone:fp/
+```
 
-Rollback: `sudo rmmod cmf_goodix_fp`, or flash the previous `boot_a`.
+On the phone (SSH):
+
+```
+cd fp/goodix-fp && sudo ./m1-inventory.sh      # report in /root/cmf-fp-m1.txt
+sudo ./m2-test.sh ./cmf_goodix_fp.ko # touch the sensor area when asked
+```
+
+`m2-test.sh` prints `M2 PASS` when the node, supply, power, reset, clock and
+interrupt all work. Its log is `/var/log/cmf-fp-m2.log`.
+
+Rollback: `sudo rmmod cmf_goodix_fp` undoes the driver. If the new image does
+not boot, get to fastboot (hold Power about 10 s, then Volume Up + Power) and flash the previous
+`boot.img` to `boot_a` with the same commands, as in
+`docs/guide/07-recovery.md`.
 
 ## Next milestones
 

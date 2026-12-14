@@ -6,9 +6,11 @@
  * /dev/goodix_fp and prints which netlink events arrive. It never talks to
  * the sensor over SPI and never sees fingerprint data.
  *
- *   gf-ctl on        power on, clock on, reset pulse, then hold until Ctrl-C
- *   gf-ctl listen    like "on", plus arm the IRQ and print netlink events
- *   gf-ctl reset     power on, one reset pulse, power off
+ *   gf-ctl on        power on, SPI clock on, one reset pulse (the stock idle state)
+ *   gf-ctl off       SPI clock off, power off
+ *   gf-ctl reset     like "on"
+ *   gf-ctl listen    like "on", then arm the IRQ and print netlink events
+ *                    until Ctrl-C
  *
  * Build on the phone:  cc -O2 -Wall -o gf-ctl gf-ctl.c
  */
@@ -111,8 +113,9 @@ int main(int argc, char **argv)
 	__u8 route = 0;
 	int fd, ret = 0;
 
-	if (strcmp(mode, "on") && strcmp(mode, "listen") && strcmp(mode, "reset")) {
-		fprintf(stderr, "usage: %s on|listen|reset\n", argv[0]);
+	if (strcmp(mode, "on") && strcmp(mode, "off") &&
+	    strcmp(mode, "reset") && strcmp(mode, "listen")) {
+		fprintf(stderr, "usage: %s on|off|reset|listen\n", argv[0]);
 		return 2;
 	}
 
@@ -125,15 +128,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	if (!strcmp(mode, "off")) {
+		ret = do_ioctl(fd, GF_IOC_DISABLE_SPI_CLK, NULL, "spi_clk_off") ||
+		      do_ioctl(fd, GF_IOC_DISABLE_POWER, NULL, "power_off");
+		goto out;
+	}
+
 	if (do_ioctl(fd, GF_IOC_ENABLE_POWER, NULL, "power_on") ||
 	    do_ioctl(fd, GF_IOC_ENABLE_SPI_CLK, &spi_speed, "spi_clk_on") ||
 	    do_ioctl(fd, GF_IOC_RESET, NULL, "reset")) {
 		ret = 1;
 		goto out;
 	}
-
-	if (!strcmp(mode, "reset"))
-		goto out;
 
 	if (!strcmp(mode, "listen")) {
 		if (do_ioctl(fd, GF_IOC_INIT, &route, "init") ||
@@ -145,15 +151,10 @@ int main(int argc, char **argv)
 		ret = listen_events() ? 1 : 0;
 		ioctl(fd, GF_IOC_DISABLE_IRQ);
 		ioctl(fd, GF_IOC_EXIT);
-	} else {
-		printf("sensor powered, Ctrl-C to power off\n");
-		while (!stop)
-			pause();
 	}
 
 out:
-	ioctl(fd, GF_IOC_DISABLE_SPI_CLK);
-	ioctl(fd, GF_IOC_DISABLE_POWER);
-	close(fd); /* last close also powers everything off */
-	return ret;
+	/* The sensor stays as left; "gf-ctl off" switches it off. */
+	close(fd);
+	return ret ? 1 : 0;
 }

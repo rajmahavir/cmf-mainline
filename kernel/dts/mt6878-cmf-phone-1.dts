@@ -487,9 +487,19 @@
 			fingerprint-default {
 				phandle = <0x5f1>;
 
-				pins-spi {
-					/* GPIO60-63: SPI1 CLK, CSB, MO, MI (function 2), used by the TEE */
-					pinmux = <0x3c02 0x3d02 0x3e02 0x3f02>;
+				pins-spi-up {
+					/*
+					 * GPIO60 SPI1 CLK, GPIO61 CSB, GPIO63 MI (function 2),
+					 * used by the TEE. Pulls as in the stock "miso_spi" state.
+					 */
+					pinmux = <0x3c02 0x3d02 0x3f02>;
+					bias-pull-up;
+				};
+
+				pins-spi-down {
+					/* GPIO62 SPI1 MO (function 2) */
+					pinmux = <0x3e02>;
+					bias-pull-down;
 				};
 
 				pins-irq {

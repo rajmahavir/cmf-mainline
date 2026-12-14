@@ -45,6 +45,15 @@
 #define CMF_GF_POWER_SETTLE_MS	15
 #define CMF_GF_RESET_SETTLE_MS	60
 
+/*
+ * Stock powers the sensor and its SPI clock at probe and leaves both on, and
+ * the HAL relies on that: the Goodix TA in the TEE may talk to the sensor
+ * before the HAL issues GF_IOC_ENABLE_POWER. Keep the same default.
+ */
+static bool power_at_probe = true;
+module_param(power_at_probe, bool, 0444);
+MODULE_PARM_DESC(power_at_probe, "Power the sensor and SPI clock at probe, as stock does (default: on)");
+
 struct cmf_gf {
 	struct device *dev;
 	struct miscdevice misc;
@@ -353,14 +362,13 @@ static int cmf_gf_release(struct inode *inode, struct file *file)
 {
 	struct cmf_gf *gf = container_of(file->private_data, struct cmf_gf, misc);
 
+	/*
+	 * As stock: only mask the interrupt. Power, clock and the requested IRQ
+	 * stay, so a restarted HAL finds the sensor as it left it.
+	 */
 	mutex_lock(&gf->lock);
+	gf->open_count--;
 	cmf_gf_irq_enable(gf, false);
-	if (--gf->open_count == 0) {
-		/* Nobody uses the sensor: switch everything off. */
-		cmf_gf_irq_free(gf);
-		cmf_gf_spi_clk(gf, false);
-		cmf_gf_power(gf, false);
-	}
 	mutex_unlock(&gf->lock);
 	return 0;
 }
@@ -470,7 +478,7 @@ static int cmf_gf_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set VFP to 3.3 V\n");
 
-	/* Hold the sensor in reset until the HAL powers it. */
+	/* Hold the sensor in reset until it is powered. */
 	gf->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(gf->reset))
 		return dev_err_probe(dev, PTR_ERR(gf->reset), "no reset GPIO\n");
@@ -512,14 +520,27 @@ static int cmf_gf_probe(struct platform_device *pdev)
 	gf->misc.fops = &cmf_gf_fops;
 	gf->misc.parent = dev;
 	gf->misc.groups = cmf_gf_groups;
+	if (power_at_probe) {
+		ret = cmf_gf_power(gf, true);
+		if (!ret)
+			ret = cmf_gf_spi_clk(gf, true);
+		if (ret) {
+			dev_err_probe(dev, ret, "cannot power the sensor\n");
+			goto err_power;
+		}
+	}
+
 	ret = misc_register(&gf->misc);
 	if (ret)
-		goto err_nl;
+		goto err_power;
 
-	dev_info(dev, "Goodix board control ready (sensor off, TEE owns SPI1)\n");
+	dev_info(dev, "Goodix board control ready (sensor %s, TEE owns SPI1)\n",
+		 gf->powered ? "on" : "off");
 	return 0;
 
-err_nl:
+err_power:
+	cmf_gf_spi_clk(gf, false);
+	cmf_gf_power(gf, false);
 	netlink_kernel_release(gf->nl_sk);
 err_dev:
 	cmf_gf_dev = NULL;
