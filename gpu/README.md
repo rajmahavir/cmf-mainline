@@ -40,16 +40,19 @@ Every target below is relative to a measured baseline, never to a guessed number
 3. **Vulkan**: PanVK on this GPU is behind its broken-driver flag. vkmark and dEQP-VK
    results from phase 0 pick the first fixes to backport.
 
-## Install a build on the phone (owner's OK first)
+## Run the A/B on the phone
 
-The build installs to its own prefix, so the running stack is untouched and rollback is
-one line:
+One command, from the phone's terminal as your Phosh user. It installs nothing over the
+running stack: the tuned build goes to its own folder, runs alternate with today's Mesa
+three times each, and on exit the folder and any benchmark packages it added are removed.
 
 ```bash
-phone# tar -C / -xJf cmf-gpu-mesa-26.3.0-tuned-arm64.tar.xz       # -> /opt/cmf-gpu-mesa-tuned
-phone$ gpu/bench/cmf-gpu-bench.sh /opt/cmf-gpu-mesa-tuned          # A/B against /opt/cmf-mesa-26.3
+phone$ curl -fsSL https://raw.githubusercontent.com/rajmahavir/cmf-mainline/main/gpu/bench/run-ab.sh | bash
 ```
 
-Phosh switches only when `LD_LIBRARY_PATH` in
-`/etc/systemd/system/phosh.service.d/cmf.conf` points at the new prefix; put
+Builds from main are published as the `gpu-mesa` prerelease, which the script downloads
+and checks against its SHA-256 list. Results stay in `~/cmf-gpu-bench/`.
+
+To make Phosh use a build, point `LD_LIBRARY_PATH` in
+`/etc/systemd/system/phosh.service.d/cmf.conf` at its prefix; put
 `/opt/cmf-mesa-26.3/lib` back to roll back.
