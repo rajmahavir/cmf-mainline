@@ -8,6 +8,11 @@ results are recorded below.
 
 ## Kernel-side patches
 
+> **Note (Dec 2026):** the three kernel-side patches below are not published
+> in this directory, and `scripts/apply-patches.sh` no longer lists them. The
+> kernel tree is built from `kernel/patches/` with `scripts/build-kernel.sh`.
+> The table is kept as the Nov 2026 record.
+
 Target: pristine `MT6878-Mainline/linux` at `postmarketOS/v7.2` =
 `12f2e9f040d0049f3f5ce5a7e53bf5ef27b46422`, applied from the kernel root with
 `-p1`, cumulatively in the order listed.
@@ -67,7 +72,7 @@ CMF_KERNEL=~/cmf-build/linux CMF_BSP=~/cmf-vendor-bsp \
    against a BSP that was edited in place; check with
    `git -C <bsp>/vendor/.../connectivity status` if your BSP copy is under
    version control, or verify the aggregate fingerprint in
-   [`docs/PROVENANCE.md`](../docs/PROVENANCE.md) before applying.
+   [`PROVENANCE.md`](PROVENANCE.md) before applying.
 
 Integrity of the patch files themselves:
 [`patches/MANIFEST.sha256`](./MANIFEST.sha256).

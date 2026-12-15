@@ -35,12 +35,17 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Every layout and size check below is an assert; refuse to run without them.
+if not __debug__:
+    raise RuntimeError("run build-boot-image.py without -O / PYTHONOPTIMIZE: its checks are asserts")
+
 REPO = Path(__file__).resolve().parent.parent
 DTB_OFFSET, LK_OFFSET, IMAGE_OFFSET = 0x1000, 0x10000, 0x200000
 ALIGN = 0x200000
 KERNEL_AREA = 0x7c80000   # LK's mb_kernel (0x40000000..0x47c80000, then its DTB)
 PARTITION_SIZE = 64 * 1024 * 1024
 PROFILE_OFFSET, PROFILE_HEADER = 32 * 1024 * 1024, 4096
+PROFILE_MAX = 12 * 1024 * 1024  # same limit as initramfs/rootfs/cmf/autostart.sh
 # AVB properties copied from the stock CMF Phone 1 boot image (Android 14 build).
 FINGERPRINT = ("alps/hal_mgvi_64_64only_ww_armv82/mgvi_64_64only_ww_armv82:"
                "14/UP1A.231005.007/2609281140:user/release-keys")
@@ -137,6 +142,8 @@ def main():
     if a.profile:
         profile = a.profile.read_bytes()
         assert profile[:2] == b"\x1f\x8b", "profile must be a .tar.gz"
+        # initramfs/rootfs/cmf/autostart.sh refuses profiles above 12 MiB.
+        assert len(profile) <= PROFILE_MAX, f"profile is {len(profile)} bytes, autostart.sh accepts at most {PROFILE_MAX}"
         hdr = (b"CMF_BOOT_PROFILE_V1\n" + str(len(profile)).encode() + b"\n" +
                hashlib.sha256(profile).hexdigest().encode() + b"\n").ljust(PROFILE_HEADER, b"\0")
         with a.out.open("r+b") as f:

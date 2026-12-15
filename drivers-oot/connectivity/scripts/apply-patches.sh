@@ -12,13 +12,13 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-PATCH_DIR=$REPO_ROOT/patches
+PATCH_DIR=$REPO_ROOT   # the .patch files and MANIFEST.sha256 sit in drivers-oot/connectivity/
 KERNEL=${CMF_KERNEL:-$HOME/mt6878-mainline/linux}
 BSP=${CMF_BSP:-$HOME/cmf-vendor-bsp}
 KERNEL_BASE=${CMF_KERNEL_BASE:-12f2e9f040d0049f3f5ce5a7e53bf5ef27b46422}
 
 CHECK_ONLY=0
-DO_KERNEL=1
+DO_KERNEL=0   # nothing kernel-side is listed below; see the PATCHES note
 DO_VENDOR=1
 ALLOW_DIRTY=0
 
@@ -55,10 +55,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 # name : root-kind : plevel
+# The three kernel-side patches named in APPLY-STATUS.md (EINT index, Wi-Fi
+# PMIC, connectivity power domain) are not published in this directory, so
+# they are not listed. The kernel tree comes from kernel/patches/ through
+# scripts/build-kernel.sh; this script applies the vendor patches only.
 PATCHES=(
-    "mt6878-eint-index.patch|kernel|1"
-    "mt6878-wifi-pmic.patch|kernel|1"
-    "mt6878-connectivity-power-domain.patch|kernel|1"
     "mt6878-wifi-linux-7.2.patch|bsp|1"
     "mt6878-wifi-module-probe.patch|connectivity|1"
     "mt6878-bt-calibration-mainline.patch|bt66xx|1"
