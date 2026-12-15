@@ -27,7 +27,10 @@ stamp=$(cat build-timestamp 2>/dev/null || date -u '+%a %b %e %H:%M:%S UTC %Y' |
 if [ ! -e linux ]; then
     cp -a --reflink=auto "$s95a/linux" "$s95a/out" .
 fi
-sed "s|^file /init [^ ]*|file /init $d/init-v12 0755 0 0|" "$s95a/initramfs.list" > initramfs.list
+# Write through a temporary file: with the default s95a=$d the source and the
+# target are the same file, and a direct redirect would empty it first.
+sed "s|^file /init [^ ]*|file /init $d/init-v12 0755 0 0|" "$s95a/initramfs.list" > initramfs.list.new
+mv initramfs.list.new initramfs.list
 grep -q "^file /init $d/init-v12 " initramfs.list
 relink() {
     nice make -C linux O="$d/out" ARCH=arm64 LLVM=1 LOCALVERSION=+ \
@@ -38,6 +41,8 @@ relink "$d/initramfs.list" > build-95c.log 2>&1
 cmp "$s95a/out/.config" out/.config
 test "$(cat out/include/config/kernel.release)" = '7.2.0-cmf-wifi-pmic+'
 cp out/arch/arm64/boot/Image Image.production
+# Never leave a fixture (test-harness) Image in out/ if the script stops early.
+trap 'cp Image.production out/arch/arm64/boot/Image' EXIT
 sha256sum Image.production init-v12 initramfs.list
 
 # --- fixtures ----------------------------------------------------------------
@@ -58,8 +63,8 @@ echo o > /proc/sysrq-trigger
 /bin/busybox sleep 30
 EOF
 chmod 0755 fx/root/sbin/init
-segs=8; seg=4096; stamp=8
-fsk=$(( segs * (seg - stamp) / 2 ))          # KiB of mapped space
+segs=8; seg=4096; st=8   # not "stamp": that holds the build timestamp
+fsk=$(( segs * (seg - st) / 2 ))          # KiB of mapped space
 mke2fs -q -F -t ext4 -b 1024 -J size=1 -E root_owner=0:0 -d fx/root fx/fs.img "$fsk"
 truncate -s 18M fx/ufs.img
 "$sgdisk" --new=1:2048:$((2048 + segs * seg - 1)) --change-name=1:userdata fx/ufs.img
@@ -156,9 +161,11 @@ EOF
     done
     sleep 2; kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :
     echo "== $name"
-    grep -E 'v12-test|v12-root|cmf-init|EXT4-fs \(dm-0\)|Kernel panic' "$log" | sed 's/^\[[^]]*\] //'
+    grep -E 'v12-test|v12-root|cmf-init|EXT4-fs \(dm-0\)|Kernel panic' "$log" | sed 's/^\[[^]]*\] //' || true
 }
-for t in ${TESTS:-clean:clean:v12 jmarker:jmarker:v12 jdata:jdata:v12 dmarker:dmarker:v12 v11-jmarker:jmarker:v11}; do
+default_tests="clean:clean:v12 jmarker:jmarker:v12 jdata:jdata:v12 dmarker:dmarker:v12"
+[ -f "$s94/init-v11" ] && default_tests="$default_tests v11-jmarker:jmarker:v11"
+for t in ${TESTS:-$default_tests}; do
     IFS=: read -r name sc v <<< "$t"
     if [ "$v" = v11 ]; then run "$name" "$sc" "$s94/init-v11"; else run "$name" "$sc" "$d/init-v12"; fi
 done

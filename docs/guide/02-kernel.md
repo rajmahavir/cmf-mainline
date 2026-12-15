@@ -1,6 +1,6 @@
 # 2. Build the kernel
 
-The kernel is [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) at commit `12f2e9f04` (Linux 7.2 development, 28 Aug 2026) plus the 23 patches in `kernel/patches/`.
+The kernel is [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) at commit `12f2e9f04` (Linux 7.2 development, 28 Aug 2026) plus the 25 patches in `kernel/patches/`.
 
 | Patch | Area |
 |---|---|
@@ -27,6 +27,8 @@ The kernel is [MT6878-Mainline/linux](https://github.com/MT6878-Mainline/linux) 
 | 0021 | clk/pmdomain: MT6878 camera clocks and camera power domains |
 | 0022 | pmdomain: RAW A power domain and camera DMA windows in display IOMMU bank 0 |
 | 0023 | regulator: mt636x-rf: add the MT6369 VFP LDO (fingerprint sensor supply) |
+| 0024 | drm/panel: s6e8fc3x02: fingerprint HBM attribute (experimental) |
+| 0025 | Input: edt-ft5x06: report FT3519 fingerprint-area touches (experimental) |
 
 `scripts/build-kernel.sh` builds two DTBs: `cmf-phone-1.dtb` (no camera) and `cmf-phone-1-camera.dtb`, which adds the camera nodes from `kernel/dts/mt6878-cmf-phone-1-camera.dtsi`. The camera DT leaves out the per-handset CSI trim (`mediatek,csi-efuse`); add your own phone's value locally.
 
@@ -60,7 +62,7 @@ The script:
 
 Output: `~/cmf-build/out/arch/arm64/boot/Image` and `~/cmf-build/out/cmf-phone-1.dtb`.
 
-The first build takes 15–40 minutes. When you only change the initramfs (for example to add `area.bin` in step 6), run the script again; it only relinks.
+The first build takes 15–40 minutes. When you only change the initramfs (for example to add `area.bin` in step 6), run the script again: it re-applies the patches only when `kernel/patches/` changed, so make rebuilds little more than the initramfs and relinks.
 
 ## Notes
 

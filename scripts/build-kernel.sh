@@ -33,23 +33,41 @@ BASE_URL=https://github.com/MT6878-Mainline/linux.git
 BASE_COMMIT=12f2e9f04
 BUSYBOX=${BUSYBOX:?set BUSYBOX=/path/to/static-arm64-busybox (docs/guide/01-prepare.md)}
 
+# Resolve every path argument before the cd below: relative paths would
+# otherwise point inside WORKDIR, and the initramfs list and the kernel config
+# need absolute paths because make runs from other directories.
 mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+BUSYBOX=$(realpath -e -- "$BUSYBOX")
+if [ -n "$AREA" ]; then
+    AREA=$(realpath -e -- "$AREA")
+fi
+FIRMWARE_DIR=$(realpath -m -- "${FIRMWARE_DIR:-$WORK/firmware}")
 cd "$WORK"
 
-# 1. Kernel source: base commit + patch series
+# 1. Kernel source: base commit + patch series. The series is re-applied only
+# when it changed, so a later run (for example to add area.bin) leaves the
+# patched sources untouched and make rebuilds little more than the initramfs.
 if [ ! -d linux/.git ]; then
     git clone --filter=blob:none "$BASE_URL" linux
 fi
-git -C linux checkout -q "$BASE_COMMIT"
-git -C linux checkout -q -B cmf "$BASE_COMMIT"
-git -C linux -c user.name=build -c user.email=build@localhost am -q --whitespace=nowarn "$REPO"/kernel/patches/*.patch
+SERIES=$(cat "$REPO"/kernel/patches/*.patch | sha256sum | cut -d' ' -f1)
+if [ "$(cat linux-series.sha256 2>/dev/null || true)" != "$SERIES" ] ||
+   [ "$(git -C linux symbolic-ref -q --short HEAD || true)" != cmf ] ||
+   [ -n "$(git -C linux status --porcelain --untracked-files=no)" ]; then
+    rm -f linux-series.sha256
+    git -C linux am --abort >/dev/null 2>&1 || true
+    git -C linux checkout -q -f -B cmf "$BASE_COMMIT"
+    git -C linux -c user.name=build -c user.email=build@localhost am -q --whitespace=nowarn "$REPO"/kernel/patches/*.patch
+    echo "$SERIES" > linux-series.sha256
+fi
 
 # 2. Initramfs inputs
 mkdir -p initramfs
 cp "$REPO/initramfs/init" initramfs/init
 [ -x "$BUSYBOX" ] || { echo "set BUSYBOX= to a static arm64 busybox (e.g. from busybox-static:arm64)"; exit 1; }
 if command -v file >/dev/null; then
-    file "$BUSYBOX" | grep -q 'ARM aarch64.*statically linked' || { echo "$BUSYBOX is not a static arm64 binary"; exit 1; }
+    file "$BUSYBOX" | grep -Eq 'ARM aarch64.*(statically|static-pie) linked' || { echo "$BUSYBOX is not a static arm64 binary"; exit 1; }
 fi
 cp "$BUSYBOX" initramfs/busybox
 aarch64-linux-gnu-gcc -static -O2 -o initramfs/cmf-dmarea "$REPO/tools/internal-root/cmf-dmarea.c"
@@ -83,11 +101,10 @@ nod /dev/random 0666 0 0 c 1 8
 nod /dev/urandom 0666 0 0 c 1 9
 EOF
 if [ -n "$AREA" ]; then
-    echo "file /cmf/area.bin $(realpath "$AREA") 0644 0 0" >> initramfs.list
+    echo "file /cmf/area.bin $AREA 0644 0 0" >> initramfs.list
 fi
 
 # 3. Build
-FIRMWARE_DIR=$(realpath "${FIRMWARE_DIR:-$WORK/firmware}")
 FIRMWARE=arm/mali/arch11.8/mali_csffw.bin
 [ -s "$FIRMWARE_DIR/$FIRMWARE" ] || { echo "missing firmware $FIRMWARE_DIR/$FIRMWARE (see docs/guide/02-kernel.md)"; exit 1; }
 if [ -s "$FIRMWARE_DIR/cmf/aw882xx_acf.bin" ]; then
