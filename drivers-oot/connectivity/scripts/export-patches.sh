@@ -109,7 +109,7 @@ if [[ $DO_VENDOR == 1 ]]; then
     echo
     echo "== vendor patches (diff -ru against pristine) =="
     diff -ruN --no-dereference "$PRISTINE/$CONN_REL" "$BSP/$CONN_REL" \
-        | sed "s|$PRISTINE/||; s|$BSP/||" > "$OUT/mt6878-wifi-linux-7.2.patch" || true
+        | sed "s|$PRISTINE/|a/|; s|$BSP/|b/|" > "$OUT/mt6878-wifi-linux-7.2.patch" || true
     printf '%-46s %s lines\n' mt6878-wifi-linux-7.2.patch "$(wc -l < "$OUT/mt6878-wifi-linux-7.2.patch")"
 fi
 
