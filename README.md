@@ -26,6 +26,8 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 
 Missing: rear cameras, fingerprint unlock (enrolment works), NFC, vibration. See [docs/status.md](docs/status.md).
 
+Windows: an early experiment boots UEFI from the same boot menu and starts Windows 11 Setup from a microSD card, which stops at its driver page. It is not usable; see [docs/windows.md](docs/windows.md).
+
 ## How it fits together
 
 ```
@@ -69,6 +71,8 @@ Start at [docs/guide/README.md](docs/guide/README.md).
 | `scripts/` | `build-kernel.sh`, `build-boot-image.py` |
 | `rootfs/` | rootfs build script, package list and the CMF systemd units/scripts (`overlay/`) |
 | `drivers-oot/` | out-of-tree drivers: MediaTek connectivity patches (Wi-Fi/BT), display IOMMU, Kinibi TEE, test modules |
+| `camera/`, `gps/`, `usb/` | experimental front camera (hardware ISP), GPS and USB host sources |
+| `fingerprint/` | fingerprint enrolment through the phone's own Goodix stack, in a read-only sandbox |
 | `tools/` | internal-root reservation tools, serial helpers, off-device crash log |
 | `docs/` | the guide, hardware status, architecture and project history |
 
