@@ -21,10 +21,13 @@ The stock bootloader (LK) is **not modified**. You unlock it, flash one partitio
 | Dual boot | optional Linux/Android boot menu from the same `boot_a` (Volume Down switches, Linux after 3 s) |
 | Sensors, clock | accelerometer (auto-rotation) and ambient light (auto-brightness); proximity, experimental (patch 0020); MT6685 RTC keeps time offline |
 | Camera | front camera, experimental: the hardware ISP gives GNOME Snapshot an upright 30 fps preview, photos and video with sound, and it survives locking, closing and long sessions; source in [camera/](camera/) |
+| Vibration | experimental: the RT6010 haptic motor as a force-feedback device for feedbackd and Phosh ([haptics/](haptics/)) |
 | GPS, USB host | experimental: GPS through the phone's own receiver to GPSD/GeoClue ([gps/](gps/)); automatic USB role switching for a flash drive or hub, phone-powered or charger-powered ([usb/](usb/)) |
 | Debug | USB serial root console (`ttyGS0`) from the very first boot |
 
-Missing: rear cameras, fingerprint unlock (enrolment works), NFC, vibration. See [docs/status.md](docs/status.md).
+Missing: rear cameras, fingerprint unlock (enrolment works), NFC. See [docs/status.md](docs/status.md).
+
+Windows: an early experiment boots UEFI from the same boot menu and starts Windows 11 Setup from a microSD card, which stops at its driver page. It is not usable; see [docs/windows.md](docs/windows.md).
 
 ## How it fits together
 
@@ -69,6 +72,9 @@ Start at [docs/guide/README.md](docs/guide/README.md).
 | `scripts/` | `build-kernel.sh`, `build-boot-image.py` |
 | `rootfs/` | rootfs build script, package list and the CMF systemd units/scripts (`overlay/`) |
 | `drivers-oot/` | out-of-tree drivers: MediaTek connectivity patches (Wi-Fi/BT), display IOMMU, Kinibi TEE, test modules |
+| `camera/`, `gps/`, `usb/` | experimental front camera (hardware ISP), GPS and USB host sources |
+| `haptics/` | the experimental vibration driver (`cmf_rt6010`) and its Phosh feedback setup |
+| `fingerprint/` | fingerprint enrolment through the phone's own Goodix stack, in a read-only sandbox |
 | `tools/` | internal-root reservation tools, serial helpers, off-device crash log |
 | `docs/` | the guide, hardware status, architecture and project history |
 

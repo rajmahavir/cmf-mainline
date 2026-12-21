@@ -1,0 +1,11 @@
+{
+  "name": "cmf-tetris",
+  "parent-name": "default",
+  "profiles": [
+    {"name": "quiet", "feedbacks": [
+      {"event-name": "key-pressed", "type": "VibraRumble", "duration": 48, "magnitude": 1.0},
+      {"event-name": "button-pressed", "type": "VibraRumble", "duration": 74, "magnitude": 1.0},
+      {"event-name": "cmf-unlocked", "type": "VibraRumble", "duration": 140, "magnitude": 1.0}
+    ]}
+  ]
+}
