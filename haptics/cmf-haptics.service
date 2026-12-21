@@ -1,0 +1,16 @@
+[Unit]
+Description=CMF Phone 1 RT6010 haptics
+After=local-fs.target systemd-udevd.service
+Before=phosh.service
+ConditionPathExists=/lib/firmware/cmf/haptic_config.bin
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+PrivateMounts=yes
+ExecStart=/bin/bash /opt/cmf-haptics/load.sh
+ExecStop=/usr/sbin/rmmod cmf_rt6010
+TimeoutStartSec=15s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=CMF vibration on Phosh screen unlock
+After=dbus.socket
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/cmf-haptics/unlock.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
