@@ -33,6 +33,8 @@ State on our reference phone (14 December 2026): Ubuntu 26.04 + Phosh 0.54, boot
 | Vibration | ❌ missing | The motor is driven by an ICS RT6010 haptic chip on I2C bus 0 at 0x5f (stock compatible `ics,haptic_sfdc_rt`, enable on GPIO 38, interrupt on GPIO 9). Mainline has no driver for it, so the kernel config enables none. Next: port the driver from the public GPL kernel source as an out-of-tree module with a force-feedback (`ff-memless`) input device, plus its device tree node. |
 | USB OTG / host | 🚧 experimental | Dual-role USB with automatic switching: serial console and charging on a PC, USB host for a flash drive through a hub, either phone-powered (5 V, 500 mA cap, battery above 20%) or charger-powered. USB 2.0 High Speed. Charging from a PC is limited to 500 mA. No PD negotiation, fast charging or HDMI. Automatic switching and reboot checks passed on 14 December. Source: [usb/](../usb/). |
 
+Windows: an experimental UEFI boot reaches the Windows 11 Setup driver page from a microSD card; see [windows.md](windows.md).
+
 ## Reference device
 
 | | |
