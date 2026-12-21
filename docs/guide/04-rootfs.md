@@ -9,11 +9,11 @@ host$ sudo CMF_HOSTNAME=cmf-phone CMF_USER=<you> CMF_TZ=<Region/City> \
         rootfs/build-rootfs.sh ~/cmf-root
 ```
 
-The script bootstraps with `mmdebstrap` (through `qemu-user-static`), applies `rootfs/overlay/`, writes `/etc/cmf-native-boot` (the marker `/init` looks for), creates your user as UID 1000 (Phosh runs as that user), enables the units below, and masks the sleep targets and `hwclock.service` (suspend is still being brought up and there is no RTC). `rootfs/packages-manual.txt` lists every package on our reference phone, if you want the same set of apps.
+The script bootstraps with `mmdebstrap` (through `qemu-user-static`), applies `rootfs/overlay/`, writes `/etc/cmf-native-boot` (the marker `/init` looks for), creates your user as UID 1000 (Phosh runs as that user), enables the units below, and masks the sleep targets and `hwclock.service` (suspend is still being brought up, and the kernel sets the clock from the MT6685 RTC itself through `CONFIG_RTC_HCTOSYS`). `rootfs/packages-manual.txt` lists every package on our reference phone, if you want the same set of apps.
 
 | Unit | Job |
 |---|---|
-| `cmf-wifi-calibrate` | loads the MediaTek connectivity modules in order, writes the Wi-Fi NVRAM, waits for calibration, powers Wi-Fi on (before NetworkManager) |
+| `cmf-wifi-calibrate` | loads the MediaTek connectivity modules in order, writes the Wi-Fi NVRAM, waits for calibration, powers Wi-Fi on (NetworkManager doesn't wait for it and picks up `wlan0` when it appears) |
 | `cmf-wlan-quiet` | lowers the Wi-Fi driver's log level (it logs ~80 lines/s by default) |
 | `cmf-bluetooth` | starts the Bluetooth HCI bridge for the vendor BT driver |
 | `cmf-modem` | starts the modem LK left loaded: FSM checks, NV data copies in RAM, `t2-ccci-fsd`/`t2-ccci-rpcd`, IMS/data provisioning with `t2-modemd` |
@@ -49,7 +49,11 @@ host$ sudo tar -xf backup/vendor-files/vendor-firmware.tar -O firmware/aw882xx_a
 `connfem.cfg` may be empty; that is expected. `regulatory.db` is installed by the `wireless-regdb` package.
 
 ### Wi-Fi and Bluetooth modules
-Get Nothing's CMF Phone 1 kernel-module source release (`kernel_device_modules-6.1`), check its fingerprint and apply the patches in `drivers-oot/connectivity/` (`PROVENANCE.md`, `APPLY-STATUS.md`, `scripts/apply-patches.sh`), build the connectivity stack against your kernel's `out/` tree (`wifi-bt/rebuild-wlan.sh`, `wlan-dependency-order.txt`), then install the eleven modules to `/usr/local/lib/cmf-wifi/7.2.0-cmf-wifi-pmic+/` (`cmac`, `rfkill`, `cfg80211`, `connadp`, `connfem`, `conninfra`, `wmt_chrdev_wifi_connac2`, `wlan_drv_gen4m_6878`, `bluetooth`, `bt_drv_6878`, `mt6685-consys-regmap`). They are deliberately **outside `/lib/modules`**: udev must not autoload them before their power suppliers are ready, because the vendor probe only runs once. `cmf-wifi-calibrate` loads them in the right order.
+Get Nothing's CMF Phone 1 kernel-module source release (`kernel_device_modules-6.1`), check its fingerprint and apply the patches in `drivers-oot/connectivity/` (`PROVENANCE.md`, `APPLY-STATUS.md`, `scripts/apply-patches.sh`), build the connectivity stack against your kernel's `out/` tree (`wifi-bt/rebuild-wlan.sh`, `wlan-dependency-order.txt`), then install the eleven modules to `/usr/local/lib/cmf-wifi/7.2.0-cmf-wifi-pmic+/` (`cmac`, `rfkill`, `cfg80211`, `connadp`, `connfem`, `conninfra`, `wmt_chrdev_wifi_connac2`, `wlan_drv_gen4m_6878`, `bluetooth`, `bt_drv_6878`, `mt6685-consys-regmap`). They are deliberately **outside `/lib/modules`**: udev must not autoload them before their power suppliers are ready, because the vendor probe only runs once. `cmf-wifi-calibrate` loads them in the right order, and first checks them against a `SHA256SUMS` file in that folder, so create it after copying the modules:
+```bash
+phone# cd /usr/local/lib/cmf-wifi/7.2.0-cmf-wifi-pmic+ && sha256sum *.ko > SHA256SUMS
+```
+Bluetooth also needs `hci_vhci.ko` (`drivers/bluetooth/hci_vhci.c`, `CONFIG_BT_HCIVHCI=m`), built against the same `bluetooth` module and installed as `/opt/cmf-bluetooth/hci_vhci.ko`: `cmf-bluetooth-start.sh` loads it from there.
 
 ### Modem helpers (Serlk's titan2-tools)
 `t2-speechd`, `t2-modemd`, `t2-ccci-fsd` and `t2-ccci-rpcd` are from [Serlk/titan2-tools](https://github.com/Serlk/titan2-tools) (GPL-2.0-or-later), used unchanged. Build them on the phone or with an aarch64 cross compiler (each has a Makefile under `tools/`), and install them to `/usr/local/lib/cmf-modem/`:
@@ -66,7 +70,7 @@ Ubuntu's ModemManager has no driver for the CCCI modem. Build ModemManager with 
 ### Mesa (GPU)
 Phosh renders on the Mali-G615 through Panthor. We use **Mesa 26.3** with the five Panfrost/PanVK fixes in `titan2-tools/patches/mesa/`, installed to `/opt/cmf-mesa-26.3` (the Phosh drop-in sets `LD_LIBRARY_PATH` to it):
 ```bash
-phone# meson setup build -Dprefix=/opt/cmf-mesa-26.3 -Dgallium-drivers=panfrost \
+phone# meson setup build -Dprefix=/opt/cmf-mesa-26.3 --libdir=lib -Dgallium-drivers=panfrost \
          -Dvulkan-drivers=panfrost -Dplatforms=wayland -Dglx=disabled -Dbuildtype=release
 phone# ninja -C build install
 ```

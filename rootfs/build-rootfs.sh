@@ -22,7 +22,7 @@ LOCALE_=${CMF_LOCALE:-en_US.UTF-8}
 
 PK=systemd,systemd-sysv,systemd-timesyncd,udev,dbus,dbus-user-session,login,sudo
 PK=$PK,locales,tzdata,ca-certificates,openssh-server,iproute2,iputils-ping,curl
-PK=$PK,nano,less,kmod,e2fsprogs,dmsetup,util-linux,procps,psmisc,busybox,python3
+PK=$PK,nano,less,kmod,e2fsprogs,dmsetup,util-linux,procps,psmisc,busybox,python3,rsync
 PK=$PK,python3-gi,network-manager,modemmanager,wpasupplicant,wireless-regdb,bluez
 PK=$PK,pipewire,pipewire-pulse,wireplumber,alsa-utils,phosh,phoc,phosh-osk-stevia,iio-sensor-proxy
 PK=$PK,phosh-mobile-settings,seatd,gnome-session-bin,gnome-session-common
@@ -67,7 +67,8 @@ chroot "$T" systemctl enable phosh.service serial-getty@ttyGS0.service \
     cmf-wlan-quiet.service cmf-bluetooth.service cmf-audio-mixer.service \
     cmf-modem.service cmf-speechd.service cmf-cellular-profile.service cmf-kinibi.service
 chroot "$T" systemctl set-default graphical.target
-# Suspend is still being brought up and the phone has no RTC.
+# Suspend is still being brought up; the kernel sets the clock from the
+# MT6685 RTC (CONFIG_RTC_HCTOSYS), so hwclock.service isn't needed.
 chroot "$T" systemctl mask sleep.target suspend.target hibernate.target \
     hybrid-sleep.target hwclock.service
 

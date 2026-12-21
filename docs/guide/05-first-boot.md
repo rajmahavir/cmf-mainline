@@ -11,7 +11,7 @@ What happens (about 50 s to the Phosh lock screen):
 2. `/init` (from the built-in initramfs) mounts the basics and sets up the **USB serial gadget** (`CMF-Mainline-Diagnostic-v9`) with a root shell on it.
 3. It tries the internal root. Without `/cmf/area.bin` in the initramfs (you add it in step 6), that fails at once and it logs `internal unavailable; falling back to SD`.
 4. It waits up to 15 s for the microSD, finds the partition with `/etc/cmf-native-boot`, and `switch_root`s into **systemd**.
-5. systemd brings up Wi-Fi calibration, the modem, audio, Bluetooth and Phosh.
+5. systemd brings up Wi-Fi calibration, audio, Bluetooth and Phosh. The modem (`cmf-modem`) starts only from the internal root (step 6): from the microSD it stops at its root-device guard and logs `unexpected root block device`.
 
 ## 5.2 USB serial console
 
